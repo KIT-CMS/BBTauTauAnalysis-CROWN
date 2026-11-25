@@ -578,6 +578,15 @@ function, and the calls and columns the shift production adds (`ADDITIONS`: part
 weights, jet slots, raw tau scores, `genTtbarId`, pT-binned vsJet SF), which leave every frozen call in
 place. A change of the nominal fails there until it is listed.
 
+One deliberate deviation from the v7b n-tuples predates the frozen state: the lepton selection fix of
+c0558d4. In v7b (da1bc77) the calls of `xyh::object_selection::electron` and `muon` (`BaseElectrons`,
+`GoodElectrons`, `BaseMuons`, `GoodMuons`) passed dxy, dz, iso where the function takes iso, dxy, dz,
+columns and cut values alike, so every cut met its column but the dxy cut sat where the function takes no
+absolute value: v7b selected `dxy < 0.045` instead of `|dxy| < 0.045`. In the test production
+smrun2_test_v8a this drops, against v7b, no tt events and 0.3 to 1.1 % of the et, mt and em events (up to
+3 to 7 % in small backgrounds with non-prompt leptons), 0.03 % of the embedded events and 0.04 to 1 % of the
+data events; columns differ only through the lepton selection (vetoes, pair choice, jets, MET).
+
 ## Tau embedding
 
 `sm_config` builds the &mu;&rarr;&tau; embedded samples of the Run-2 eras (sample type `embedding`,
