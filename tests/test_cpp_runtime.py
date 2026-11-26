@@ -341,9 +341,10 @@ def test_jer_hybrid_smearing_matches_gen_jets_and_draws_per_jet(
     HEM variation scales every tight-ID jet in the HEM region; a JER variation
     restricted to one of the six regions of the configuration (v8 spec C33)
     varies the jets of its region like the inclusive variation and leaves every
-    other jet at its nominal pt; a jet beyond the eta range of the JES
-    payload (flow value -999) is not shifted; with the pinned JME payload and
-    tags of every Run-2 era."""
+    other jet at its nominal pt; a JES source shifts a jet with its signed
+    payload value, several sources add in quadrature, and a jet beyond the
+    eta range of the JES payload (flow value -999) is not shifted; with the
+    pinned JME payload and tags of every Run-2 era."""
     from analysis_configurations.bbtautau.variations.jec import JER_REGIONS
 
     payload, jer_tag, jes_tag = jec_settings(era)

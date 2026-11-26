@@ -120,23 +120,30 @@ float apply_jes_shifts(
         }
         jet_pt_corr = sf * jet_pt;
     } else {
-        // Calculate the relative difference to the nominal corrected pt.
-        // If multiple sources are combined, the squared sum of the
-        // differences is computed. Beyond the eta range of the payload
-        // (|eta| >= 5.4 in the Run-2 UL payloads), where no JES uncertainty
-        // is defined, correctionlib returns the flow value -999; such a jet
-        // is not shifted.
+        // Relative difference to the nominal corrected pt. One source keeps
+        // the sign of its payload value, as in the CROWN core and the CMS
+        // recipe (RelativeBal and RelativeSample change their sign with eta
+        // and pt); several combined sources add in quadrature. Beyond the
+        // eta range of the payload (|eta| >= 5.4 in the Run-2 UL payloads),
+        // where no JES uncertainty is defined, correctionlib returns the
+        // flow value -999; such a jet is not shifted.
         constexpr double outside_payload = -999.;
-        float delta_squared = 0.;
-        for (const auto &evaluator : jes_shift_evaluators) {
+        auto delta_of = [&](correction::Correction *evaluator) {
             const double delta = evaluator->evaluate({jet_eta, jet_pt});
-            if (delta != outside_payload) {
-                delta_squared += std::pow(delta, 2);
+            return delta == outside_payload ? 0. : delta;
+        };
+        double delta = 0.;
+        if (jes_shift_evaluators.size() == 1) {
+            delta = delta_of(jes_shift_evaluators.front());
+        } else {
+            double delta_squared = 0.;
+            for (const auto &evaluator : jes_shift_evaluators) {
+                delta_squared += std::pow(delta_of(evaluator), 2);
             }
+            delta = std::sqrt(delta_squared);
         }
 
-        jet_pt_corr =
-            jet_pt * (1 + jes_shift_factor * std::sqrt(delta_squared));
+        jet_pt_corr = jet_pt * (1 + jes_shift_factor * delta);
     }
     return jet_pt_corr;
 }
