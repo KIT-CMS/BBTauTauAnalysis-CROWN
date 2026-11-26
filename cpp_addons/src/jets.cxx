@@ -122,11 +122,17 @@ float apply_jes_shifts(
     } else {
         // Calculate the relative difference to the nominal corrected pt.
         // If multiple sources are combined, the squared sum of the
-        // differences is computed.
+        // differences is computed. Beyond the eta range of the payload
+        // (|eta| >= 5.4 in the Run-2 UL payloads), where no JES uncertainty
+        // is defined, correctionlib returns the flow value -999; such a jet
+        // is not shifted.
+        constexpr double outside_payload = -999.;
         float delta_squared = 0.;
         for (const auto &evaluator : jes_shift_evaluators) {
-            delta_squared +=
-                std::pow(evaluator->evaluate({jet_eta, jet_pt}), 2);
+            const double delta = evaluator->evaluate({jet_eta, jet_pt});
+            if (delta != outside_payload) {
+                delta_squared += std::pow(delta, 2);
+            }
         }
 
         jet_pt_corr =

@@ -28,7 +28,9 @@
 //  - give jets 1 and 2 the same z whether or not jet 0 is matched, and in the
 //    nominal and the JER-up variation.
 // Here z = (pt' / pt - 1) / (sigma * sqrt(sf^2 - 1)). The HEM variation must
-// scale jets that pass the tight jet ID (ID 2 or 6) in the HEM region.
+// scale jets that pass the tight jet ID (ID 2 or 6) in the HEM region. A JES
+// source must leave a jet beyond the eta range of the payload (flow value
+// -999) at its pt, alone and combined with a second source.
 //
 // The JER variations restricted to a region (v8 spec C33) are driven with the
 // six selections of the configuration (variations.jec.JER_REGIONS, in the
@@ -232,6 +234,28 @@ int main(int argc, char **argv) {
         apply_jes_shifts(50.f, -2.0f, 0.5f, 6, hem, -1, none) == 50.f &&
         apply_jes_shifts(50.f, -2.0f, -1.2f, 6, hem, 1, none) == 50.f;
 
+    // JES shift beyond the eta range of the payload (|eta| >= 5.4): the
+    // payload returns its flow value -999, and the jet keeps its pt.
+    using physicsobject::jet::jec::load_shifted_jes_correction;
+    auto *relative_bal = const_cast<correction::Correction *>(
+        load_shifted_jes_correction(manager, payload, jes_tag, "MC",
+                                    "Regrouped_RelativeBal", algo));
+    auto *absolute = const_cast<correction::Correction *>(
+        load_shifted_jes_correction(manager, payload, jes_tag, "MC",
+                                    "Regrouped_Absolute", algo));
+    const std::string source{"Regrouped_RelativeBal"};
+    int flow_values = 0, flow_shifted = 0;
+    for (const float jet_eta : {5.4f, 5.46f, -5.98f, 7.f}) {
+        flow_values += relative_bal->evaluate({jet_eta, 48.f}) == -999.;
+        for (const int factor : {1, -1}) {
+            flow_shifted += apply_jes_shifts(48.f, jet_eta, 0.f, 6, source,
+                                             factor, {relative_bal}) != 48.f;
+            flow_shifted +=
+                apply_jes_shifts(48.f, jet_eta, 0.f, 6, source, factor,
+                                 {relative_bal, absolute}) != 48.f;
+        }
+    }
+
     // --- JER variations restricted to a region ---------------------------------
     using physicsobject::jet::jec::parse_jer_variation;
     const float inf = std::numeric_limits<float>::infinity();
@@ -379,6 +403,10 @@ int main(int argc, char **argv) {
     check(max_order == 0., "draws do not depend on the matching of other jets");
     check(max_variation < 1e-4, "JER up reuses the nominal numbers");
     check(hem_ok, "HEM down shift scales tight-ID jets in the HEM region");
+    check(flow_values == 4,
+          "the payload returns its flow value beyond |eta| 5.4");
+    check(flow_shifted == 0,
+          "a jet beyond the eta range of the payload keeps its pt");
     check(max_scaled == 0., "the scaled pt is the pt before the JER smearing");
     check(max_scaled_up == 0., "the JER variation leaves the scaled pt alone");
     check(smeared_differs > n / 2, "the smeared pt differs from the scaled pt");

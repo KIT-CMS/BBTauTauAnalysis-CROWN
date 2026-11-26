@@ -200,7 +200,10 @@ the legacy Run-2 path NMSSM keeps using:
   with its tags: JES `Summer20UL16APVNanoV15_V1`, `Summer20UL16NanoV15_V1`, `Summer20UL17NanoV15_V1`,
   `Summer20UL18NanoV15_V1` (data and MC); JER `Summer20UL16APV_JRV5`, `Summer20UL16_JRV5`,
   `Summer19UL17_JRV4`, `Summer19UL18_JRV3`. No jet veto maps (not mandatory in Run 2); the
-  &eta;-&phi; occupancy of jets and b jets is validated in data/MC instead.
+  &eta;-&phi; occupancy of jets and b jets is validated in data/MC instead. Beyond the range of
+  the JES uncertainty payload (\|&eta;\| &ge; 5.4, outside the HF), where it returns its flow value
+  &minus;999, a jet is not shifted; before, its p<sub>T</sub> went up by a factor 1000 in the Up shift
+  of every JES source and the type-1 MET to 16-48 TeV (8 of 27.6M events of the v8 test production).
 - **MET filters** -- the UL recommendation: 2016 without, 2017 and 2018 with `Flag_ecalBadCalibFilter`.
 - **Electron scale and smearing** -- v15 electrons come without scale and smearing (v9 had them
   applied) but carry the Run-3-style inputs, so this path uses the Run-3 `ElectronPtCorrectionMC`
