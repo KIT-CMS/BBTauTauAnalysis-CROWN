@@ -22,23 +22,26 @@ PROCESSES = ("QCD", "ttbar")
 # the v7c measurement (v8 spec 5.2, V14, V33: the v7b measurement on
 # smrun2_binned_v7 data and smrun2_binned_v7b MC and embedding, read without
 # repeated events and with the QCD isolation non-closure of mt smoothed;
-# payloads/fake_factors/sm/fake-factors-2026-11-24/README.md). The v7b payload
+# payloads/fake_factors/sm/fake-factors-2026-11-24/README.md), byte for byte,
+# with the fractions per NN category and score of both NN models next to it
+# (v8 spec V37; payloads/fake_factors/sm/fake-factors-2026-11-27/README.md).
+# The inclusive v7c directory fake-factors-2026-11-24, the v7b payload
 # fake-factors-2026-10-19 and the v6 2018 payload fake-factors-2026-10-09 stay
 # for reference.
 PAYLOADS = {
-    era: f"payloads/fake_factors/sm/fake-factors-2026-11-24/{era}"
+    era: f"payloads/fake_factors/sm/fake-factors-2026-11-27/{era}"
     for era in ("2016", "2017", "2018")
 }
 # Payload directory per era
 SM_PAYLOAD_DIRS = payload_dirs(PAYLOADS)
 AVAILABLE_ERAS = list(SM_PAYLOAD_DIRS)
-# The NN models whose fractions the friend applies next to the inclusive ones (way B, "KIT practice"):
-# the column prefixes of sm_nn_classifier.MODELS. Empty until the measured fractions per NN category and
-# score, fractions_<prefix><ch>.json.gz, are installed into the PAYLOADS directories; with prefixes, the
+# The NN models whose fractions the friend applies next to the inclusive ones (way B, "KIT practice";
+# v8 spec V37): the column prefixes of sm_nn_classifier.MODELS, M3 and AB_NV1, whose measured fractions
+# per NN category and score, fractions_<prefix><ch>.json.gz, are in the PAYLOADS directories. The
 # friend also writes <prefix>fake_factor(_raw) (et, mt) and <prefix>fake_factor_{1,2}(_raw) (tt) from the
 # columns of the NN classifier friend (KingMaker friend mapping requires: [sm_nn_classifier]), and a
 # missing model fraction file fails the build.
-NN_FRACTION_MODELS = ()
+NN_FRACTION_MODELS = ("nn_m3abnv1_", "nn_m0k4abnv1_")
 
 
 def build_config(era, *args, **kwargs):

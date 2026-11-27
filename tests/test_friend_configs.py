@@ -8,6 +8,7 @@ gate that must fire before ``build_config``, the emitted leaves, and the
 payload-driven fake-factor shifts (a wrong syst key silently evaluates nominal).
 """
 
+import contextlib
 import functools
 import gzip
 import inspect
@@ -128,16 +129,17 @@ def test_friend_era_gates_fire_before_build_config(name, module, rejected_era):
     ids=lambda x: x.__name__.rsplit(".", 1)[-1] if inspect.ismodule(x) else None,
 )
 def test_friend_output_contracts(module, scope, quantities_map, expected):
-    config = module.build_config(
-        "2018",
-        "ttbar",
-        [scope],
-        {"none"},
-        ALL_SAMPLES,
-        list(getattr(module, "AVAILABLE_ERAS", ERAS)),
-        SCOPES,
-        quantities_map,
-    )
+    with inclusive_friend(module):
+        config = module.build_config(
+            "2018",
+            "ttbar",
+            [scope],
+            {"none"},
+            ALL_SAMPLES,
+            list(getattr(module, "AVAILABLE_ERAS", ERAS)),
+            SCOPES,
+            quantities_map,
+        )
     assert output_names(config, scope) == expected
 
 
@@ -205,13 +207,24 @@ RAW_VARIATIONS = {
 
 
 @functools.lru_cache(maxsize=None)
+def inclusive_friend(module):
+    """``module`` without NN models (NN_FRACTION_MODELS empty): the inclusive fake factors, which read
+    the quantities map of the main n-tuple alone; a module without NN models stays as it is. The
+    production friends with the models are tested with the map of the NN classifier friend (way B)."""
+    if hasattr(module, "NN_FRACTION_MODELS"):
+        return mock.patch.object(module, "NN_FRACTION_MODELS", ())
+    return contextlib.nullcontext()
+
+
 def build_all_shifts(module, era, scope, quantities_map):
+    """The inclusive friend of ``module`` with all shifts."""
     logging.disable(logging.CRITICAL)
     try:
-        return module.build_config(
-            era, "ttbar", [scope], {"all"}, ALL_SAMPLES,
-            module.AVAILABLE_ERAS, SCOPES, quantities_map,
-        )
+        with inclusive_friend(module):
+            return module.build_config(
+                era, "ttbar", [scope], {"all"}, ALL_SAMPLES,
+                module.AVAILABLE_ERAS, SCOPES, quantities_map,
+            )
     finally:
         logging.disable(logging.NOTSET)
 
@@ -284,10 +297,11 @@ def test_sm_fake_factors_build_on_embedding(scope, tmp_path):
     quantities_map["metadata"]["sample_type"] = "embedding"
     path = tmp_path / "quantities_map.json"
     path.write_text(json.dumps(quantities_map))
-    config = sm_fake_factors.build_config(
-        "2018", "embedding", [scope], {"all"}, ALL_SAMPLES,
-        sm_fake_factors.AVAILABLE_ERAS, SCOPES, str(path),
-    )
+    with inclusive_friend(sm_fake_factors):
+        config = sm_fake_factors.build_config(
+            "2018", "embedding", [scope], {"all"}, ALL_SAMPLES,
+            sm_fake_factors.AVAILABLE_ERAS, SCOPES, str(path),
+        )
     assert "__CMS_scale_t_emb_DeepTau2018v2p5_DM10_2018Up" in config.shifts[scope]
     assert len(ff_shifts(config, scope)) == (68 if scope == "tt" else 34)
 
@@ -397,6 +411,7 @@ from analysis_configurations.bbtautau.constants import ALL_SAMPLES, SCOPES
 from code_generation.code_generation import CodeGenerator
 payload, scope, quantities_map, directory = json.loads(sys.argv[1])
 {module}.SM_PAYLOAD_DIRS["2018"] = payload
+{module}.NN_FRACTION_MODELS = ()  # the inclusive friend, on the map of the main n-tuple
 logging.disable(logging.CRITICAL)
 config = {module}.build_config("2018", "ttbar", [scope], {{"none"}}, ALL_SAMPLES,
                                ["2018"], SCOPES, quantities_map)
@@ -480,27 +495,32 @@ def relabelled_ff_map(era, sample, tmp_path):
 @pytest.mark.parametrize("era", ERAS_RUN2)
 @pytest.mark.parametrize("module", [sm_fake_factors, sm_fake_factors_w], ids=["ff", "ff_w"])
 def test_both_fake_factor_friends_build_in_every_run2_era_and_sample_kind(module, era, tmp_path):
-    """Both fake-factor friends build for the data, the MC and the embedding of every
-    Run-2 era from the v7c payloads of the shift production (v8 spec 5.2; 2016preVFP
-    and 2016postVFP from the one 2016 payload); the friend does not depend on the
-    sample kind, W+jets enters et and mt of the W variant only, and every correction
-    of the configuration is in the payload of the era."""
+    """Both fake-factor friends of the production build for the data, the MC and the
+    embedding of every Run-2 era from the v7c payloads of the shift production (v8 spec
+    5.2; 2016preVFP and 2016postVFP from the one 2016 payload) with the measured NN
+    fractions of both models next to them (V37), on the maps of the main n-tuple and of
+    the NN classifier friend; the friend does not depend on the sample kind, W+jets
+    enters et and mt of the W variant only, every correction of the configuration is in
+    the payload of the era, and every model reads its fraction file of the era."""
     assert module.AVAILABLE_ERAS == ERAS_RUN2
     payload_era = module.PAYLOAD_ERAS[era]
     directory = module.SM_PAYLOAD_DIRS[era]
-    variant = "fake-factors-2026-11-24" + ("-w" if module is sm_fake_factors_w else "")
+    variant = "fake-factors-2026-11-27" + ("-w" if module is sm_fake_factors_w else "")
     assert directory == f"payloads/fake_factors/sm/{variant}/{payload_era}"
     analysis = Path(module.__file__).parent
     for scope in ("et", "mt", "tt"):
         built = {}
         for sample in ("data", "ttbar", "embedding"):
+            maps = [relabelled_ff_map(era, sample, tmp_path), nn_friend_map(tmp_path, shifts=(), era=era, sample=sample)]
             config = module.build_config(
-                era, sample, [scope], {"all"}, ALL_SAMPLES,
-                module.AVAILABLE_ERAS, SCOPES, relabelled_ff_map(era, sample, tmp_path),
+                era, sample, [scope], {"all"}, ALL_SAMPLES, module.AVAILABLE_ERAS, SCOPES, maps,
             )
             nominal = config.config_parameters[scope]["nominal"]
             assert nominal["ff_file"] == f"{directory}/fake_factors_{scope}.json.gz"
             assert nominal["ff_corr_file"] == f"{directory}/FF_corrections_{scope}.json.gz"
+            assert module.NN_FRACTION_MODELS == NN_PREFIXES
+            for prefix in module.NN_FRACTION_MODELS:
+                assert nominal[f"{prefix}ff_fraction_file"] == f"{directory}/fractions_{prefix}{scope}.json.gz"
             with gzip.open(analysis / nominal["ff_file"], "rt") as handle:
                 names = {c["name"] for c in json.load(handle)["corrections"]}
             with gzip.open(analysis / nominal["ff_corr_file"], "rt") as handle:
@@ -544,16 +564,17 @@ def nn_fraction_payloads(tmp_path_factory):
     }
 
 
-def nn_friend_map(directory, prefixes=NN_PREFIXES, shifts=(NN_SHIFT, NN_ONLY_SHIFT)):
-    """The quantities map of the NN classifier friend on the 2018 ttbar n-tuple: the class and the
-    maximum score of every model of ``prefixes``, nominal and under every shift of ``shifts``."""
+def nn_friend_map(directory, prefixes=NN_PREFIXES, shifts=(NN_SHIFT, NN_ONLY_SHIFT), era="2018", sample="ttbar"):
+    """The quantities map of the NN classifier friend on the ``era`` ``sample`` n-tuple (2018 ttbar):
+    the class and the maximum score of every model of ``prefixes``, nominal and under every shift
+    of ``shifts``."""
     columns = [f"{prefix}{name}" for prefix in prefixes for name in ("predicted_class", "predicted_max_value")]
     scopes = {scope: {shift: columns for shift in ("", *shifts)} for scope in ("et", "mt", "tt")}
     quantities_map = {
-        "quantities": {"2018": {"ttbar": scopes}},
-        "metadata": {"era": "2018", "sample_type": "ttbar", "config": "sm_nn_classifier"},
+        "quantities": {era: {sample: scopes}},
+        "metadata": {"era": era, "sample_type": sample, "config": "sm_nn_classifier"},
     }
-    path = Path(directory) / "nn_classifier_quantities_map.json"
+    path = Path(directory) / f"{era}_{sample}_nn_classifier_quantities_map.json"
     path.write_text(json.dumps(quantities_map))
     return str(path)
 
@@ -572,13 +593,13 @@ def build_nn_fraction_friend(module, payload, scope, maps, shifts=("all",), pref
 
 
 def test_nn_fraction_models_of_the_entry_points():
-    """Both entry points apply no NN fractions until the measured payloads are installed; then
-    NN_FRACTION_MODELS holds column prefixes of sm_nn_classifier.MODELS, and every payload
-    directory has the NN fraction files of every model and scope."""
+    """Both entry points apply the NN fractions of both models of sm_nn_classifier (V37: M3 and
+    AB_NV1 separately), and every payload directory has the NN fraction files of every model and
+    scope."""
     analysis = Path(sm_fake_factors.__file__).parent
     for module in FF_MODULES.values():
         assert isinstance(module.NN_FRACTION_MODELS, tuple)
-        assert set(module.NN_FRACTION_MODELS) <= set(NN_PREFIXES)
+        assert module.NN_FRACTION_MODELS == NN_PREFIXES
         for directory in module.SM_PAYLOAD_DIRS.values():
             for prefix in module.NN_FRACTION_MODELS:
                 for scope in ("et", "mt", "tt"):
@@ -655,9 +676,11 @@ def test_nn_fraction_friend_needs_the_nn_classifier_friend(nn_fraction_payloads)
 
 @pytest.mark.parametrize("name", list(FF_MODULES))
 def test_nn_fraction_friend_fails_without_the_model_payload(name, tmp_path):
-    """With models but no NN fraction files in the payload directory the build fails."""
+    """With models but no NN fraction files in the payload directory (the inclusive v7c one) the
+    build fails."""
     module = FF_MODULES[name]
-    payload = Path(module.__file__).parent / module.SM_PAYLOAD_DIRS["2018"]
+    variant = "fake-factors-2026-11-24" + ("-w" if module is sm_fake_factors_w else "")
+    payload = Path(module.__file__).parent / f"payloads/fake_factors/sm/{variant}/2018"
     with pytest.raises(FileNotFoundError, match="model 'nn_m3abnv1_' for mt.*fractions_nn_m3abnv1_mt.json.gz"):
         build_nn_fraction_friend(module, payload, "mt", [MAP_FF_2018, nn_friend_map(tmp_path)])
 
@@ -679,7 +702,7 @@ def test_nn_fraction_friend_generates_with_shifted_nn_columns(nn_fraction_payloa
     its NN columns are shifted in the map of the NN classifier friend, its fake factors under the
     shift that moves only them as well; its calls read the NN fraction file of the model."""
     payload = str(nn_fraction_payloads[name])
-    attributes = {"SM_PAYLOAD_DIRS": {"2018": payload}}
+    attributes = {"SM_PAYLOAD_DIRS": {"2018": payload}, "NN_FRACTION_MODELS": []}
     inclusive = generate_friend_code(name, "ttbar", "2018", scope, [MAP_FF_2018], attributes=attributes)
     attributes["NN_FRACTION_MODELS"] = list(NN_PREFIXES)
     generated = generate_friend_code(

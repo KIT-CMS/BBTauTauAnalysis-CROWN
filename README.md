@@ -108,9 +108,9 @@ column fails at configuration time; a shifted variant is used where the map has 
 input stays nominal under that shift (info log only).
 
 NN fractions (way B, "KIT practice"): `build_fake_factor_friend(..., nn_models=<column prefixes>)`, set by
-`NN_FRACTION_MODELS` of `sm_fake_factors.py` / `sm_fake_factors_w.py` (the prefixes of `sm_nn_classifier.MODELS`;
-empty until the measured payloads are installed, then the friend needs
-`requires: [sm_nn_classifier]` in the KingMaker friend mapping), adds per model p a second fake factor of every leg
+`NN_FRACTION_MODELS` of `sm_fake_factors.py` / `sm_fake_factors_w.py` (the prefixes of `sm_nn_classifier.MODELS`,
+both models M3 and AB_NV1 since the measured payloads `fake-factors-2026-11-27{,-w}`, v8 spec V37; the friend
+needs `requires: [sm_nn_classifier]` in the KingMaker friend mapping), adds per model p a second fake factor of every leg
 that differs from the inclusive one only in its fractions: those of `fractions_<p><ch>.json.gz` in the payload
 directory (one file per model and channel, `process_fractions` and in tt `process_fractions_subleading`), binned in
 the columns of the NN classifier friend `<p>predicted_class` (one bin per class -1 .. 4, flow error) and
@@ -130,9 +130,11 @@ from the measured payloads (`tests/fixtures/make_ff_nn_fraction_fixtures.py`).
 
 The NMSSM Run-3 friend reads `payloads/fake_factors/fake-factors-2026-10-25/<era>/` for et, mt and tt in all six eras.
 New analysis-specific payloads go to `payloads/fake_factors/<analysis>/<version>/<era>/`. The SM payloads are
-`payloads/fake_factors/sm/fake-factors-2026-11-24/<era>/` (QCD + ttbar) and
-`payloads/fake_factors/sm/fake-factors-2026-11-24-w/<era>/` (QCD + W + ttbar) for the payload eras 2016, 2017 and
-2018: the measurement "v7c" of the shift production (v8 spec 5.2), measured with ShapeSmith on the v7b production
+`payloads/fake_factors/sm/fake-factors-2026-11-27/<era>/` (QCD + ttbar) and
+`payloads/fake_factors/sm/fake-factors-2026-11-27-w/<era>/` (QCD + W + ttbar) for the payload eras 2016, 2017 and
+2018: the inclusive payloads of `fake-factors-2026-11-24{,-w}` byte for byte, with the fractions per NN category and
+score of both NN models next to them (v8 spec V37, see their READMEs). The inclusive ones are the measurement "v7c" of
+the shift production (v8 spec 5.2), measured with ShapeSmith on the v7b production
 (data `smrun2_binned_v7`, MC and embedding `smrun2_binned_v7b`) like the v7b payloads `fake-factors-2026-10-19{,-w}`,
 with data and embedding read without repeated events and the QCD isolation non-closure of mt smoothed like that of
 et (see their READMEs; the v7b payloads, the v6 2018 payload `fake-factors-2026-10-09` and the v5 payload

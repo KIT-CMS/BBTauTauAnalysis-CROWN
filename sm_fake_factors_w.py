@@ -13,20 +13,22 @@ PROCESSES = ("QCD", "Wjets", "ttbar")
 SCOPE_PROCESSES = {"et": PROCESSES, "mt": PROCESSES, "tt": ("QCD", "ttbar")}
 # The QCD + W + ttbar payload of each payload era, relative to the analysis
 # directory: the v7c measurement (v8 spec 5.2; payloads/fake_factors/sm/
-# fake-factors-2026-11-24-w/README.md). The v7b payload
-# fake-factors-2026-10-19-w stays for reference.
+# fake-factors-2026-11-24-w/README.md), byte for byte, with the fractions per NN
+# category and score of both NN models next to it (v8 spec V37;
+# payloads/fake_factors/sm/fake-factors-2026-11-27-w/README.md). The inclusive
+# v7c directory fake-factors-2026-11-24-w and the v7b payload
+# fake-factors-2026-10-19-w stay for reference.
 PAYLOADS = {
-    era: f"payloads/fake_factors/sm/fake-factors-2026-11-24-w/{era}"
+    era: f"payloads/fake_factors/sm/fake-factors-2026-11-27-w/{era}"
     for era in ("2016", "2017", "2018")
 }
 # Payload directory per era
 SM_PAYLOAD_DIRS = payload_dirs(PAYLOADS)
 AVAILABLE_ERAS = list(SM_PAYLOAD_DIRS)
 # The NN models whose fractions the friend applies next to the inclusive ones, as
-# sm_fake_factors.NN_FRACTION_MODELS: empty until the measured fractions_<prefix><ch>.json.gz
-# of this variant are installed into its PAYLOADS directories, then the column prefixes of
-# sm_nn_classifier.MODELS.
-NN_FRACTION_MODELS = ()
+# sm_fake_factors.NN_FRACTION_MODELS: the column prefixes of sm_nn_classifier.MODELS, with the
+# measured fractions_<prefix><ch>.json.gz of this variant in its PAYLOADS directories.
+NN_FRACTION_MODELS = ("nn_m3abnv1_", "nn_m0k4abnv1_")
 
 
 def build_config(era, sample, scopes, *args, **kwargs):

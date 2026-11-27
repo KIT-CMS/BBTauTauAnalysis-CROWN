@@ -40,6 +40,9 @@ FF_COLUMNS = {
     "mt": ({"fake_factor_raw"}, {"fake_factor"}),
     "tt": ({"fake_factor_1_raw", "fake_factor_2_raw"}, {"fake_factor_1", "fake_factor_2"}),
 }
+# the module attributes of a fake-factor friend without NN models: the inclusive fake factors, on the
+# map of the main n-tuple alone
+INCLUSIVE = {"NN_FRACTION_MODELS": []}
 NN_CLASSES = ("HH2B2Tau", "tautau", "Top", "jetFakes", "Other")
 NN_COLUMNS = {
     f"{model.prefix}{name}"
@@ -119,8 +122,9 @@ def test_friends_carry_every_kinematic_shift_of_the_main_tree(era, sample, tmp_p
         # fake factors, both variants: every kinematic shift reaches the corrected fake factor
         # (its corrections read the tau, the lepton, the jets and the MET) next to the shifts
         # of the payload; no weight shift of the main tree does
+        # (the inclusive fake factors; those of the NN models: test_nn_fraction_fake_factors_follow_the_nn_classifier)
         for module in ("sm_fake_factors", "sm_fake_factors_w"):
-            friend = generate_friend_code(module, sample, era, scope, [main_map])
+            friend = generate_friend_code(module, sample, era, scope, [main_map], attributes=INCLUSIVE)
             raw, corrected = FF_COLUMNS[scope]
             assert {name.partition("__")[0] for name in friend.outputs[scope]} == raw | corrected, (module, scope)
             found = shifts_of(raw | corrected, friend.outputs[scope])
@@ -158,7 +162,7 @@ def test_raw_fake_factor_follows_the_shifts_of_its_inputs(era, tmp_path):
     main = generate_code("sm_config", "ttbar", era=era, scopes=TAU_SCOPES, shifts=("all",))
     main_map = quantities_map(main.outputs, era, "ttbar", "sm_config", tmp_path / "main.json")
     for scope in TAU_SCOPES:
-        friend = generate_friend_code("sm_fake_factors", "ttbar", era, scope, [main_map])
+        friend = generate_friend_code("sm_fake_factors", "ttbar", era, scope, [main_map], attributes=INCLUSIVE)
         raw, _ = FF_COLUMNS[scope]
         for column, shifts in shifts_of(raw, friend.outputs[scope]).items():
             expected = {
@@ -169,29 +173,12 @@ def test_raw_fake_factor_follows_the_shifts_of_its_inputs(era, tmp_path):
             assert expected <= shifts, (scope, column, sorted(expected - shifts))
 
 
-@pytest.fixture(scope="module")
-def nn_fraction_payload(tmp_path_factory):
-    """The v7c 2018 QCD + ttbar payload with synthetic NN fractions of the models of the production
-    (tests/fixtures/make_ff_nn_fraction_fixtures.py)."""
-    import sys
-    from pathlib import Path
-
-    fixtures = Path(__file__).resolve().parent / "fixtures"
-    sys.path.insert(0, str(fixtures))
-    try:
-        import make_ff_nn_fraction_fixtures
-    finally:
-        sys.path.remove(str(fixtures))
-    source = Path(sm_fake_factors.__file__).parent / sm_fake_factors.SM_PAYLOAD_DIRS["2018"]
-    prefixes = tuple(model.prefix for model in sm_nn_classifier.MODELS)
-    return make_ff_nn_fraction_fixtures.make(source, tmp_path_factory.mktemp("nn_fractions"), prefixes=prefixes)
-
-
 @pytest.mark.parametrize("scope", TAU_SCOPES)
-def test_nn_fraction_fake_factors_follow_the_nn_classifier(nn_fraction_payload, scope, tmp_path):
-    """The fake factors with the NN fractions (way B) on the chain of the production, 2018 ttbar with all
-    shifts: main n-tuple -> FastMTT -> NN classifier (the models of the production) -> fake factors of
-    sm_fake_factors with NN_FRACTION_MODELS (requires: [sm_nn_classifier]). The fake factors of a model
+def test_nn_fraction_fake_factors_follow_the_nn_classifier(scope, tmp_path):
+    """The fake factors with the NN fractions (way B, V37) on the chain of the production, 2018 ttbar with
+    all shifts: main n-tuple -> FastMTT -> NN classifier (the models of the production) -> fake factors of
+    sm_fake_factors as configured, with its NN_FRACTION_MODELS and the measured NN fractions of its
+    payload (requires: [sm_nn_classifier]). The fake factors of a model
     carry the shifts of the inclusive ones and every shift of the class and maximum score of the model
     (every kinematic shift of the main tree, the electron shifts outside et through the gate); the
     inclusive ones are those of the friend without models."""
@@ -203,10 +190,9 @@ def test_nn_fraction_fake_factors_follow_the_nn_classifier(nn_fraction_payload, 
     fastmtt_map = quantities_map(fastmtt.outputs, era, sample, "sm_fastmtt", tmp_path / "fastmtt.json")
     nn = generate_friend_code("sm_nn_classifier", sample, era, scope, [main_map, fastmtt_map])
     nn_map = quantities_map(nn.outputs, era, sample, "sm_nn_classifier", tmp_path / "nn.json")
-    attributes = {"SM_PAYLOAD_DIRS": {era: str(nn_fraction_payload)}}
-    inclusive = generate_friend_code("sm_fake_factors", sample, era, scope, [main_map], attributes=attributes)
-    attributes["NN_FRACTION_MODELS"] = list(prefixes)
-    friend = generate_friend_code("sm_fake_factors", sample, era, scope, [main_map, nn_map], attributes=attributes)
+    assert sm_fake_factors.NN_FRACTION_MODELS == prefixes
+    inclusive = generate_friend_code("sm_fake_factors", sample, era, scope, [main_map], attributes=INCLUSIVE)
+    friend = generate_friend_code("sm_fake_factors", sample, era, scope, [main_map, nn_map])
 
     columns = friend.outputs[scope]
     assert {column for column in columns if not column.startswith(prefixes)} == inclusive.outputs[scope]

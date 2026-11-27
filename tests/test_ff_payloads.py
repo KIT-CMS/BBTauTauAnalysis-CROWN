@@ -579,9 +579,11 @@ def test_nn_fraction_conventions(tmp_path, edit, message):
 
 
 def test_nn_fraction_file_missing(nn_payload):
-    legs = ff_payloads.read_legs(str(SM_2018), "mt")
+    """The inclusive v7c directory has no NN fractions next to its payload."""
+    inclusive = ANALYSIS / "payloads/fake_factors/sm/fake-factors-2026-11-24/2018"
+    legs = ff_payloads.read_legs(str(inclusive), "mt")
     with pytest.raises(FileNotFoundError, match="model 'nn_m3abnv1_' for mt.*fractions_nn_m3abnv1_mt.json.gz"):
-        ff_payloads.read_nn_legs(str(SM_2018), "mt", "nn_m3abnv1_", legs)
+        ff_payloads.read_nn_legs(str(inclusive), "mt", "nn_m3abnv1_", legs)
 
 
 def test_nn_fractions_of_the_other_variant(nn_payload, nn_payload_w):
