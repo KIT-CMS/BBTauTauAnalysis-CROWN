@@ -22,11 +22,16 @@ PAYLOADS = {
 # Payload directory per era
 SM_PAYLOAD_DIRS = payload_dirs(PAYLOADS)
 AVAILABLE_ERAS = list(SM_PAYLOAD_DIRS)
+# The NN models whose fractions the friend applies next to the inclusive ones, as
+# sm_fake_factors.NN_FRACTION_MODELS: empty until the measured fractions_<prefix><ch>.json.gz
+# of this variant are installed into its PAYLOADS directories, then the column prefixes of
+# sm_nn_classifier.MODELS.
+NN_FRACTION_MODELS = ()
 
 
 def build_config(era, sample, scopes, *args, **kwargs):
     (scope,) = scopes  # a fake-factor friend has a single scope
     return build_fake_factor_friend(
         SM_PAYLOAD_DIRS[era], era, sample, scopes, *args,
-        processes=SCOPE_PROCESSES[scope], **kwargs
+        processes=SCOPE_PROCESSES[scope], nn_models=NN_FRACTION_MODELS, **kwargs
     )

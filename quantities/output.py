@@ -988,6 +988,8 @@ ff_2_corr_dr_sr_input_wjets = Quantity("ff_2_corr_dr_sr_input_wjets")
 ff_2_corr_closure_input_wjets = Quantity("ff_2_corr_closure_input_wjets")
 fake_factor_2_raw = Quantity("fake_factor_2_raw")
 fake_factor_2 = Quantity("fake_factor_2")
+# The fake factors with the fractions of an NN model with column prefix p (sm_fake_factors.NN_FRACTION_MODELS): the
+# input vectors and outputs above with p in front, made by nn_fake_factor_quantity when the friend is configured
 
 # NN classifier friend (sm_nn_classifier, nn spec 3.4): the gate flag, and per model with column prefix p the input
 # vector p + "inputs", the scores p + "scores" and the outputs p + "predicted_class", p + "predicted_max_value",
@@ -1006,6 +1008,12 @@ def classifier_quantity(name):
     elif not isinstance(quantity, Quantity) or quantity.name != name:
         raise ValueError(f"'{name}' is taken in quantities/output.py by {quantity!r}")
     return quantity
+
+
+def nn_fake_factor_quantity(name):
+    """The fake-factor friend quantity ``name`` of the fake factors with the fractions of an NN model (an input vector
+    or output with the column prefix of the model in front), added to this module the first time."""
+    return classifier_quantity(name)
 
 
 _ntuple_columns = {}

@@ -107,7 +107,9 @@ std::string join(const std::vector<correction::Variable::Type> &vector) {
 namespace xyh {
 
 // ----------------------------------------------------------------------------
-// Fake factor of one tau leg, summed over the processes of the payload
+// Fake factor of one tau leg, summed over the processes of the payload, with
+// the fractions from their own file (the fractions of an NN model) or from the
+// file of the fake factors
 // ----------------------------------------------------------------------------
 
 ROOT::RDF::RNode FakeFactor(
@@ -115,8 +117,9 @@ ROOT::RDF::RNode FakeFactor(
     correctionManager::CorrectionManager &correctionManager,
     const std::string &outputname, const std::vector<std::string> &inputs,
     const std::vector<std::string> &processes, const std::string &ff_file,
-    const std::vector<std::string> &ff_names, const std::string &fraction_name,
-    const std::string &corr_file, const std::vector<std::string> &corr_names,
+    const std::vector<std::string> &ff_names, const std::string &fraction_file,
+    const std::string &fraction_name, const std::string &corr_file,
+    const std::vector<std::string> &corr_names,
     const std::vector<std::string> &corr_processes,
     const std::vector<int> &corr_compound,
     const std::vector<std::string> &ff_variations,
@@ -168,7 +171,7 @@ ROOT::RDF::RNode FakeFactor(
         ->debug("Loading the fake factors of {} and {} corrections for {}",
                 fmt::join(processes, ", "), n_corrections, outputname);
     auto fractions_cset =
-        correctionManager.loadCorrection(ff_file, fraction_name);
+        correctionManager.loadCorrection(fraction_file, fraction_name);
     std::vector<const correction::Correction *> ff_csets;
     for (const auto &name : ff_names) {
         ff_csets.push_back(correctionManager.loadCorrection(ff_file, name));
@@ -242,6 +245,25 @@ ROOT::RDF::RNode FakeFactor(
     };
 
     return df1.Define(outputname, fake_factor, {packed});
+}
+
+ROOT::RDF::RNode FakeFactor(
+    ROOT::RDF::RNode df,
+    correctionManager::CorrectionManager &correctionManager,
+    const std::string &outputname, const std::vector<std::string> &inputs,
+    const std::vector<std::string> &processes, const std::string &ff_file,
+    const std::vector<std::string> &ff_names, const std::string &fraction_name,
+    const std::string &corr_file, const std::vector<std::string> &corr_names,
+    const std::vector<std::string> &corr_processes,
+    const std::vector<int> &corr_compound,
+    const std::vector<std::string> &ff_variations,
+    const std::string &fraction_variation,
+    const std::vector<std::string> &corr_variations) {
+    // the fractions are in the file of the fake factors
+    return FakeFactor(df, correctionManager, outputname, inputs, processes,
+                      ff_file, ff_names, ff_file, fraction_name, corr_file,
+                      corr_names, corr_processes, corr_compound, ff_variations,
+                      fraction_variation, corr_variations);
 }
 
 } // namespace xyh

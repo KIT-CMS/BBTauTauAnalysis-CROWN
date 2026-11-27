@@ -6,15 +6,19 @@ up next to root-config when the Python module ships no headers, and fmt is used
 header-only because LCG's spdlog bundles fmt v11.
 """
 
+import functools
 import gzip
 import json
 from pathlib import Path
+import random
 import shutil
+import struct
 import subprocess
 import sys
 
 import pytest
 
+from analysis_configurations.bbtautau import ff_payloads
 from analysis_configurations.bbtautau.constants import ERAS_RUN2
 from analysis_configurations.bbtautau.tests.helpers import build
 
@@ -653,6 +657,168 @@ def test_fake_factor_sum_over_the_payload_processes(tmp_path):
     # + per v7b and v7c payload era: et, mt, tt leading and subleading, in both variants
     legs = 8 + 2 * (3 * 4 + 3 * 4)
     assert len(summary) == legs and all(line.startswith("PASS") for line in summary), summary
+
+
+# --- fake factors with the fractions of an NN model (way B) ----------------------
+
+# the legs with synthetic NN fractions (tests/fixtures/make_ff_nn_fraction_fixtures.py) on the v7c
+# payloads of the shift production: QCD + ttbar in mt and both tt legs, QCD + W + ttbar in et
+NN_FRACTION_LEGS = [
+    ("v7c2018", FF_PAYLOADS / "sm/fake-factors-2026-11-24/2018", ("mt", "tt")),
+    ("v7c2018w", FF_PAYLOADS / "sm/fake-factors-2026-11-24-w/2018", ("et",)),
+]
+NN_FRACTION_PREFIX = "nn_m3abnv1_"
+
+
+def _float32(value):
+    """``value`` rounded to float, as the friend reads its columns."""
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
+def _input_candidates(correction):
+    """Input column -> the bin centres of every binning on it in ``correction`` (its stack, if compound)."""
+    with gzip.open(correction.file, "rt") as handle:
+        payload = json.load(handle)
+    plain = {c["name"]: c for c in payload["corrections"]}
+    if correction.compound:
+        (compound,) = [c for c in payload["compound_corrections"] if c["name"] == correction.name]
+        nodes, inputs = [plain[m] for m in compound["stack"]], compound["inputs"]
+    else:
+        nodes, inputs = [plain[correction.name]], plain[correction.name]["inputs"]
+    candidates = {}
+    for raw in [i["name"] for i in inputs if i["name"] not in ("process", "syst")]:
+        values = set()
+        _binning_centres([n["data"] for n in nodes], raw, values)
+        candidates[ff_payloads.INPUT_ALIASES.get(raw, raw)] = values
+    return candidates
+
+
+def nn_fraction_plan(label, payload_dir, scope, prefix, rng, rows=36):
+    """Plan lines of tests/cpp/test_fake_factor_nn_fractions.cxx for the legs of ``scope`` and the NN
+    fractions of ``prefix``, and per leg its label, the inclusive and NN leg, the configurations and
+    the rows: every class -1 .. 4 (the score -1 outside the gate, else in its range), every other input
+    one of its bin centres."""
+    legs = ff_payloads.read_legs(str(payload_dir), scope)
+    nn_legs = ff_payloads.read_nn_legs(str(payload_dir), scope, prefix, legs)
+    class_column, score_column = ff_payloads.nn_columns(prefix)
+    lines, described = [], []
+    for leg, nn_leg in zip(legs, nn_legs):
+        slots = [leg.fractions, *leg.fake_factors, *leg.process_corrections]
+        candidates = {}
+        for correction in slots:
+            for column, values in _input_candidates(correction).items():
+                candidates.setdefault(column, set()).update(values)
+        columns = sorted(candidates) + [score_column]
+        name = f"{label}_{scope}_{leg.name}"
+        lines += [
+            f"leg {name}",
+            f"ff_file {leg.fractions.file}",
+            f"corr_file {leg.process_corrections[0].file}",
+            f"fraction_file {nn_leg.fractions.file}",
+            f"fraction {leg.fractions.name}",
+            f"class_column {class_column}",
+            "columns " + " ".join(columns),
+        ]
+        lines += [f"process {c.process} {c.name}" for c in leg.fake_factors]
+        lines += [f"correction {c.process} {c.name} {int(c.compound)}" for c in leg.process_corrections]
+        lines += [f"slot {index} " + " ".join(c.inputs) for index, c in enumerate(slots)]
+        lines.append("nn_fractions " + " ".join(nn_leg.fractions.inputs))
+        # every fraction key (the same in both sets), and the first key of every other correction
+        variations = [(0, key) for key in leg.fractions.shift_keys]
+        variations += [(slot, c.shift_keys[0]) for slot, c in enumerate(slots) if slot and c.shift_keys]
+        lines += [f"variation {slot} {key}" for slot, key in variations]
+        configurations = [["nominal"] * len(slots)]
+        for slot, key in variations:
+            configurations.append(["nominal"] * len(slots))
+            configurations[-1][slot] = key
+        table = []
+        for row in range(rows):
+            cls = row % 6 - 1
+            values = {column: _float32(rng.choice(sorted(candidates[column]))) for column in candidates}
+            values[score_column] = -1.0 if cls < 0 else _float32(rng.uniform(0.2, 1.0))
+            values[class_column] = float(cls)
+            table.append(values)
+            lines.append(f"row {cls} " + " ".join(repr(values[column]) for column in columns))
+        described.append((name, leg, nn_leg, configurations, table))
+    return lines, described
+
+
+def expected_fake_factor(cset, leg, fractions, values, syst, corrected):
+    """sum_p f_p * max(FF_p * prod C, 0) in double with correctionlib (``cset``: file -> CorrectionSet),
+    the fractions of ``fractions``."""
+
+    def evaluate(correction, key, head=()):
+        table = cset(correction.file).compound if correction.compound else cset(correction.file)
+        return table[correction.name].evaluate(*head, *[values[i] for i in correction.inputs], key)
+
+    n_p = len(leg.processes)
+    products = [evaluate(c, syst[1 + p]) for p, c in enumerate(leg.fake_factors)]
+    for index, c in enumerate(leg.process_corrections if corrected else ()):
+        products[leg.processes.index(c.process)] *= evaluate(c, syst[1 + n_p + index])
+    return sum(
+        evaluate(fractions, syst[0], (process,)) * max(products[p], 0.0)
+        for p, process in enumerate(leg.processes)
+    )
+
+
+def test_fake_factor_with_the_fractions_of_an_nn_model(tmp_path):
+    """Way B: fakefactors::xyh::FakeFactor with the NN fractions of a model (fractions_<p><ch>.json.gz,
+    their own file) on input vectors of fakefactors::BuildFloatVector that read the class of the model
+    as the int column of the NN classifier friend. Outside the gate (class -1) the fake factor equals
+    the inclusive one bit for bit, raw and corrected, nominal and with every fraction key and one key of
+    every other correction; in the classes 0 .. 4 it is sum_p f_p(class, score) * max(FF_p * prod C, 0)
+    with the NN fractions, evaluated independently with correctionlib in Python (in double, within
+    1e-5), and differs from the inclusive one. Legs: mt and both tt legs of the v7c QCD + ttbar
+    payload, et of the QCD + W + ttbar one, with synthetic NN fractions."""
+    correctionlib = pytest.importorskip("correctionlib")
+    sys.path.insert(0, str(FIXTURES))
+    try:
+        import make_ff_nn_fraction_fixtures as fixtures
+    finally:
+        sys.path.remove(str(FIXTURES))
+    rng = random.Random(20261127)
+    lines, legs = [], []
+    for label, source, scopes in NN_FRACTION_LEGS:
+        directory = fixtures.make(source, tmp_path / label, prefixes=(NN_FRACTION_PREFIX,), scopes=scopes)
+        for scope in scopes:
+            leg_lines, described = nn_fraction_plan(label, directory, scope, NN_FRACTION_PREFIX, rng)
+            lines += leg_lines
+            legs += described
+    plan = tmp_path / "plan.txt"
+    plan.write_text("\n".join(lines) + "\n")
+    binary = compile_fixture(
+        tmp_path,
+        "fake_factor_nn_fractions",
+        [CPP / "test_fake_factor_nn_fractions.cxx", ADDONS / "src/fakefactors.cxx", CORRECTION_MANAGER],
+        defines=["-O2"],
+        correctionlib=True,
+    )
+    result = subprocess.run([str(binary), str(plan)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-3000:]
+    printed, types = {}, {}
+    for line in result.stdout.splitlines():
+        if line.startswith("value "):
+            _, name, k, row, *values = line.split()
+            printed[name, int(k), int(row)] = [float(v) for v in values]
+        elif line.startswith("class_type "):
+            _, name, kind = line.split()
+            types[name] = kind
+    assert len(legs) == 4  # mt, tt leading and subleading, et with W
+    cset = functools.lru_cache(maxsize=None)(correctionlib.CorrectionSet.from_file)
+    for name, leg, nn_leg, configurations, table in legs:
+        assert types[name] == "int", name
+        differ = 0
+        for k, syst in enumerate(configurations):
+            for row, values in enumerate(table):
+                raw, corrected, nn_raw, nn_corrected = printed[name, k, row]
+                if values[ff_payloads.nn_columns(NN_FRACTION_PREFIX)[0]] < 0:
+                    assert (nn_raw, nn_corrected) == (raw, corrected), (name, k, row)
+                    continue
+                for got, is_corrected in ((nn_raw, False), (nn_corrected, True)):
+                    want = expected_fake_factor(cset, leg, nn_leg.fractions, values, syst, is_corrected)
+                    assert abs(got - want) <= 1e-5 * max(1.0, abs(want)), (name, k, row, got, want)
+                differ += nn_corrected != corrected
+        assert differ > len(configurations) * len(table) // 2, (name, differ)
 
 
 # --- NN classifier friend (nn spec 3.3, 3.4) ------------------------------------

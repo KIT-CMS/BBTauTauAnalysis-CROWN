@@ -82,6 +82,28 @@ ROOT::RDF::RNode FakeFactor(
     const std::string &fraction_variation,
     const std::vector<std::string> &corr_variations);
 
+/**
+ * @brief The same fake factor with the fractions read from their own file
+ * `fraction_file`: the fractions of an NN model
+ * (`fractions_<prefix><ch>.json.gz`), binned in the class and the maximum score
+ * of the model in front of the inputs of the inclusive fractions. The other
+ * arguments are those of the function above, which is this one with
+ * `fraction_file = ff_file`.
+ */
+ROOT::RDF::RNode FakeFactor(
+    ROOT::RDF::RNode df,
+    correctionManager::CorrectionManager &correctionManager,
+    const std::string &outputname, const std::vector<std::string> &inputs,
+    const std::vector<std::string> &processes, const std::string &ff_file,
+    const std::vector<std::string> &ff_names, const std::string &fraction_file,
+    const std::string &fraction_name, const std::string &corr_file,
+    const std::vector<std::string> &corr_names,
+    const std::vector<std::string> &corr_processes,
+    const std::vector<int> &corr_compound,
+    const std::vector<std::string> &ff_variations,
+    const std::string &fraction_variation,
+    const std::vector<std::string> &corr_variations);
+
 } // end namespace xyh
 
 } // namespace fakefactors

@@ -354,3 +354,252 @@ def test_fraction_processes_must_be_a_known_set(tmp_path, sm_mt):
     rename(fractions["data"])
     with pytest.raises(ValueError, match=r"process_fractions.*\['QCD', 'Wjets'\]"):
         ff_payloads.read_legs(write(tmp_path, sm_mt), "mt")
+
+
+# --- 5. the fractions of the NN models (way B) --------------------------------------
+
+NN_PREFIXES = ("nn_m3abnv1_", "nn_m0k4abnv1_")
+SM_2018_W = ANALYSIS / "payloads/fake_factors/sm/fake-factors-2026-11-24-w/2018"
+
+
+def _nn_fixtures():
+    import sys
+
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    sys.path.insert(0, str(fixtures))
+    try:
+        import make_ff_nn_fraction_fixtures
+    finally:
+        sys.path.remove(str(fixtures))
+    return make_ff_nn_fraction_fixtures
+
+
+@pytest.fixture(scope="module")
+def nn_payload(tmp_path_factory):
+    """The v7c 2018 QCD + ttbar payload with synthetic NN fractions of both models
+    (tests/fixtures/make_ff_nn_fraction_fixtures.py)."""
+    return _nn_fixtures().make(SM_2018, tmp_path_factory.mktemp("nn_fractions"))
+
+
+@pytest.fixture(scope="module")
+def nn_payload_w(tmp_path_factory):
+    """The same for the v7c 2018 QCD + W + ttbar payload."""
+    return _nn_fixtures().make(SM_2018_W, tmp_path_factory.mktemp("nn_fractions_w"))
+
+
+@pytest.mark.parametrize("prefix", NN_PREFIXES)
+@pytest.mark.parametrize("scope", ["et", "mt", "tt"])
+@pytest.mark.parametrize("variant", ["ff", "ff_w"])
+def test_nn_legs_differ_only_in_the_fractions(nn_payload, nn_payload_w, variant, scope, prefix):
+    """A leg of an NN model is the inclusive leg with the fractions of its file, binned in the
+    class and the maximum score of the model in front of the inputs of the inclusive fractions,
+    with the same syst keys and processes."""
+    directory = nn_payload_w if variant == "ff_w" else nn_payload
+    inclusive = ff_payloads.read_legs(str(directory), scope)
+    nn = ff_payloads.read_nn_legs(str(directory), scope, prefix, inclusive)
+    assert [leg.name for leg in nn] == [leg.name for leg in inclusive]
+    for leg, nn_leg in zip(inclusive, nn):
+        assert (leg.nn_prefix, nn_leg.nn_prefix) == ("", prefix)
+        assert nn_leg.processes == leg.processes
+        assert [c for c in nn_leg.corrections if c.role != "fractions"] == [
+            c for c in leg.corrections if c.role != "fractions"
+        ]
+        fractions = nn_leg.fractions
+        assert fractions.name == leg.fractions.name
+        assert fractions.file == str(directory / f"fractions_{prefix}{scope}.json.gz")
+        assert fractions.inputs == ff_payloads.nn_columns(prefix) + leg.fractions.inputs
+        assert fractions.shift_keys == leg.fractions.shift_keys
+        assert [c.role for c in nn_leg.corrections] == [c.role for c in leg.corrections]
+    assert len(inclusive[0].processes) == (3 if variant == "ff_w" and scope != "tt" else 2)
+
+
+def test_nn_fraction_files_are_installed_with_the_payload():
+    """The NN fraction files are payload files of the friend: relative to the analysis directory
+    like the inclusive ones, so that the build installs them next to the executable."""
+    directory = "payloads/fake_factors/sm/fake-factors-2026-11-24/2018"
+    assert ff_payloads.payload_files(directory, "mt") == {
+        "fake_factors": f"{directory}/fake_factors_mt.json.gz",
+        "FF_corrections": f"{directory}/FF_corrections_mt.json.gz",
+    }
+    assert ff_payloads.payload_files(directory, "tt", NN_PREFIXES) == {
+        "fake_factors": f"{directory}/fake_factors_tt.json.gz",
+        "FF_corrections": f"{directory}/FF_corrections_tt.json.gz",
+        "fractions_nn_m3abnv1_": f"{directory}/fractions_nn_m3abnv1_tt.json.gz",
+        "fractions_nn_m0k4abnv1_": f"{directory}/fractions_nn_m0k4abnv1_tt.json.gz",
+    }
+
+
+def _nn_edit(scope, prefix="nn_m3abnv1_"):
+    """Decorator: an edit of the NN fraction payload of ``scope`` (the decoded JSON, in place)."""
+
+    def wrap(edit):
+        edit.scope, edit.prefix = scope, prefix
+        return edit
+
+    return wrap
+
+
+def _first_class_binning(c):
+    process = c["data"]["content"][1]["value"]["content"][0]
+    return process["value"]
+
+
+@_nn_edit("tt")
+def _missing_subleading(payload):
+    payload["corrections"] = [c for c in payload["corrections"] if c["name"] != "process_fractions_subleading"]
+
+
+@_nn_edit("mt")
+def _score_before_class(payload):
+    inputs = payload["corrections"][0]["inputs"]
+    inputs[1], inputs[2] = inputs[2], inputs[1]
+
+
+@_nn_edit("mt")
+def _columns_of_another_model(payload):
+    for item in payload["corrections"][0]["inputs"][1:3]:
+        item["name"] = item["name"].replace("nn_m3abnv1_", "nn_m0k4abnv1_")
+
+
+@_nn_edit("mt")
+def _inclusive_inputs_swapped(payload):
+    inputs = payload["corrections"][0]["inputs"]
+    inputs[3], inputs[4] = inputs[4], inputs[3]
+
+
+@_nn_edit("mt")
+def _class_input_is_a_string(payload):
+    payload["corrections"][0]["inputs"][1]["type"] = "string"
+
+
+@_nn_edit("tt")
+def _missing_syst_pair(payload):
+    data = payload["corrections"][1]["data"]
+    data["content"] = [item for item in data["content"] if "frac_ttbar_J" not in item["key"]]
+
+
+@_nn_edit("mt")
+def _additional_syst_pair(payload):
+    data = payload["corrections"][0]["data"]
+    for direction in ("up", "down"):
+        (item,) = [i for i in data["content"] if i["key"] == f"process_fractionsfrac_QCD_{direction}"]
+        data["content"].append(dict(item, key=f"process_fractionsfrac_NN_{direction}"))
+
+
+@_nn_edit("mt")
+def _missing_default(payload):
+    payload["corrections"][0]["data"]["default"] = None
+
+
+@_nn_edit("mt")
+def _default_differs_from_nominal(payload):
+    data = payload["corrections"][0]["data"]
+    data["default"] = copy.deepcopy(data["content"][1]["value"])
+
+
+@_nn_edit("mt")
+def _missing_process(payload):
+    node = payload["corrections"][0]["data"]["content"][2]["value"]
+    node["content"] = [item for item in node["content"] if item["key"] != "ttbar"]
+
+
+@_nn_edit("mt")
+def _no_class_binning(payload):
+    process = payload["corrections"][0]["data"]["content"][1]["value"]["content"][0]
+    process["value"] = process["value"]["content"][0]
+
+
+@_nn_edit("mt")
+def _class_edges(payload):
+    _first_class_binning(payload["corrections"][0])["edges"] = [-1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 5.5]
+
+
+@_nn_edit("mt")
+def _class_flow(payload):
+    _first_class_binning(payload["corrections"][0])["flow"] = "clamp"
+
+
+@_nn_edit("tt")
+def _outside_the_gate_differs(payload):
+    node = _first_class_binning(payload["corrections"][1])["content"][0]
+    node["content"][0]["content"][0] += 0.01
+
+
+@_nn_edit("mt")
+def _score_flow(payload):
+    _first_class_binning(payload["corrections"][0])["content"][3]["flow"] = "error"
+
+
+@_nn_edit("mt")
+def _score_of_another_column(payload):
+    _first_class_binning(payload["corrections"][0])["content"][5]["input"] = "mt_1"
+
+
+@_nn_edit("mt")
+def _score_content_not_numbers(payload):
+    scores = _first_class_binning(payload["corrections"][0])["content"][1]
+    scores["content"][0] = {"nodetype": "formula"}
+
+
+NN_VIOLATIONS = [
+    (_missing_subleading, "correction.*process_fractions_subleading.*not found.*fractions_nn_m3abnv1_tt"),
+    (_score_before_class, "process_fractions' of the model 'nn_m3abnv1_' in .*fractions_nn_m3abnv1_mt.*: inputs"),
+    (_columns_of_another_model, "nn_m3abnv1_.*inputs .*nn_m0k4abnv1_predicted_class.*expected"),
+    (_inclusive_inputs_swapped, "inputs .*'n_jets'.*'mt_1'.*expected .*'mt_1'.*'n_jets'"),
+    (_class_input_is_a_string, "inputs .*predicted_class', 'string'"),
+    (_missing_syst_pair, "process_fractions_subleading' of the model .*syst keys .*inclusive fractions"),
+    (_additional_syst_pair, "syst keys .*frac_NN_down.*inclusive fractions"),
+    (_missing_default, "process_fractions' in .*fractions_nn_m3abnv1_mt.*default"),
+    (_default_differs_from_nominal, "process_fractions' in .*fractions_nn_m3abnv1_mt.*'process_fractionsnominal' differs"),
+    (_missing_process, r"processes \['QCD'\] below syst key 'process_fractionsfrac_QCD_down', the lt leg sums"),
+    (_no_class_binning, "process 'QCD': expected a binning on 'nn_m3abnv1_predicted_class'"),
+    (_class_edges, "expected a binning on 'nn_m3abnv1_predicted_class' with the edges"),
+    (_class_flow, "flow 'error'"),
+    (_outside_the_gate_differs, "process_fractions_subleading' .*class -1 \\(outside the NN gate\\) is not the node"),
+    (_score_flow, "class 2 is no binning on 'nn_m3abnv1_predicted_max_value' with flow 'clamp'"),
+    (_score_of_another_column, "class 4 is no binning on 'nn_m3abnv1_predicted_max_value'"),
+    (_score_content_not_numbers, "class 0 is no binning .*fraction numbers"),
+]
+
+
+@pytest.mark.parametrize("edit,message", NN_VIOLATIONS, ids=[edit.__name__.strip("_") for edit, _ in NN_VIOLATIONS])
+def test_nn_fraction_conventions(tmp_path, edit, message):
+    """Every violation of the NN fraction convention fails the configuration with a ValueError
+    that names the file, the correction and what is wrong."""
+    directory = _nn_fixtures().make(SM_2018, tmp_path, prefixes=(edit.prefix,), scopes=(edit.scope,))
+    path = directory / f"fractions_{edit.prefix}{edit.scope}.json.gz"
+    with gzip.open(path, "rt") as handle:
+        payload = json.load(handle)
+    edit(payload)
+    with gzip.open(path, "wt") as handle:
+        json.dump(payload, handle)
+    legs = ff_payloads.read_legs(str(directory), edit.scope)
+    with pytest.raises(ValueError, match=message):
+        ff_payloads.read_nn_legs(str(directory), edit.scope, edit.prefix, legs)
+
+
+def test_nn_fraction_file_missing(nn_payload):
+    legs = ff_payloads.read_legs(str(SM_2018), "mt")
+    with pytest.raises(FileNotFoundError, match="model 'nn_m3abnv1_' for mt.*fractions_nn_m3abnv1_mt.json.gz"):
+        ff_payloads.read_nn_legs(str(SM_2018), "mt", "nn_m3abnv1_", legs)
+
+
+def test_nn_fractions_of_the_other_variant(nn_payload, nn_payload_w):
+    """The NN fractions measured for the QCD + ttbar payload do not fit the legs of its W variant."""
+    legs = ff_payloads.read_legs(str(nn_payload_w), "mt")
+    with gzip.open(nn_payload / "fractions_nn_m3abnv1_mt.json.gz", "rt") as handle:
+        two_processes = json.load(handle)
+    other = nn_payload_w.parent / "mixed"
+    other.mkdir()
+    for name in ("fake_factors_mt.json.gz", "FF_corrections_mt.json.gz"):
+        (other / name).write_bytes((nn_payload_w / name).read_bytes())
+    with gzip.open(other / "fractions_nn_m3abnv1_mt.json.gz", "wt") as handle:
+        json.dump(two_processes, handle)
+    with pytest.raises(ValueError, match="syst keys .*frac_Wjets"):
+        ff_payloads.read_nn_legs(str(other), "mt", "nn_m3abnv1_", legs)
+
+
+@pytest.mark.parametrize("prefixes", [("nn-m3_",), ("nn_m3abnv1",), ("nn_m3abnv1_", "nn_m3abnv1_"), ("_",)])
+def test_nn_prefixes_are_column_prefixes(prefixes):
+    with pytest.raises(ValueError, match="each must be unique, a name ending in '_'"):
+        ff_payloads.check_nn_prefixes(prefixes)

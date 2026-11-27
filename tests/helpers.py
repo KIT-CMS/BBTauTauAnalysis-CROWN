@@ -189,8 +189,10 @@ _GENERATE_FRIEND = """
 import importlib, json, logging, sys
 from analysis_configurations.bbtautau.constants import ALL_SAMPLES, ERAS, SCOPES
 from code_generation.code_generation import CodeGenerator
-module_name, sample, era, scope, shifts, maps, directory = json.loads(sys.argv[1])
+module_name, sample, era, scope, shifts, maps, directory, attributes = json.loads(sys.argv[1])
 module = importlib.import_module(f"analysis_configurations.bbtautau.{module_name}")
+for name, value in attributes.items():
+    setattr(module, name, value)
 logging.disable(logging.CRITICAL)
 config = module.build_config(era, sample, [scope], set(shifts), ALL_SAMPLES,
                              list(getattr(module, "AVAILABLE_ERAS", ERAS)), SCOPES, maps)
@@ -203,14 +205,17 @@ with open(f"{directory}/outputs.json", "w") as f:
 """
 
 
-def generate_friend_code(module_name, sample, era, scope, maps, shifts=("all",)):
+def generate_friend_code(module_name, sample, era, scope, maps, shifts=("all",), attributes=None):
     """Generate the C++ code of the friend ``module_name`` for one scope on the quantities maps
     ``maps`` (the main n-tuple first, then the friends it requires), as generate_friends.run
     does, in a subprocess: a friend build leaves the shifts of its inputs on module-level
-    quantities. Returns a ``Generated`` with the output columns of the scope."""
+    quantities. ``attributes`` (name -> JSON value) are set on the module before the build.
+    Returns a ``Generated`` with the output columns of the scope."""
     directory = tempfile.mkdtemp(prefix=f"{module_name}_{sample}_{era}_{scope}_")
     atexit.register(shutil.rmtree, directory, ignore_errors=True)
-    arguments = json.dumps([module_name, sample, era, scope, list(shifts), list(maps), directory])
+    arguments = json.dumps(
+        [module_name, sample, era, scope, list(shifts), list(maps), directory, dict(attributes or {})]
+    )
     result = subprocess.run(
         [sys.executable, "-c", _GENERATE_FRIEND, arguments],
         cwd=Path(__file__).resolve().parents[3],

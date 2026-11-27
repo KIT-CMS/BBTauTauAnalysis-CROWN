@@ -49,8 +49,9 @@ The friend entries are thin wrappers around the shared `FriendTreeConfiguration`
   `SM_PAYLOAD_DIRS`): `sm_fake_factors` sums QCD + ttbar (friend `ff_v8`, in v7 `ff_v7b`),
   `sm_fake_factors_w` QCD + W + ttbar in et and mt and QCD + ttbar in tt (friend `ff_v8_w`, in v7
   `ff_v7b_w`; v7 spec E18, P5; `SCOPE_PROCESSES`), each from its own `PAYLOADS` table with the
-  shared 2016 mapping, and each rejects a payload of the other variant (`PROCESSES`). See
-  [Fake-factor friends](#fake-factor-friends).
+  shared 2016 mapping, and each rejects a payload of the other variant (`PROCESSES`); with
+  `NN_FRACTION_MODELS` (empty until the measured payloads are installed) also the fake factors with the
+  fractions of the NN models. See [Fake-factor friends](#fake-factor-friends).
 * `xyh_classifier_friend_config.py` - Produce PNN classifier friends for the NMSSM analysis.
 * `sm_nn_classifier.py` - SM HH NN classifier scores of the models of a production (`MODELS`: M3 with
   the prefix `nn_m3abnv1_` and the baseline AB_NV1 with `nn_m0k4abnv1_`), Run-2 eras, et, mt and tt,
@@ -78,10 +79,10 @@ and with every shift, built with `-ffp-contract=off` because the friend is built
 `-march=nocona`, which has no fused multiply-add; a W payload derived from the SM one, `tests/fixtures/make_wjets_fake_factor_payload.py`,
 checks the three-process sum, which every leg has to give in float, in payload order, bit for bit).
 
-| Scope | Legs (correction suffix) | Outputs |
-|---|---|---|
-| et, mt | `lt` (none) | `fake_factor_raw`, `fake_factor` |
-| tt | `leading` (none), `subleading` (`_subleading`) | `fake_factor_{1,2}_raw`, `fake_factor_{1,2}` |
+| Scope | Legs (correction suffix) | Outputs | With the NN fractions of the model with prefix p |
+|---|---|---|---|
+| et, mt | `lt` (none) | `fake_factor_raw`, `fake_factor` | `p`+`fake_factor_raw`, `p`+`fake_factor` |
+| tt | `leading` (none), `subleading` (`_subleading`) | `fake_factor_{1,2}_raw`, `fake_factor_{1,2}` | `p`+`fake_factor_{1,2}_raw`, `p`+`fake_factor_{1,2}` |
 
 The payload conventions are checked when the configuration is built (a `ValueError` names the file and
 the correction): every correction has a `syst` category with a default (the nominal) at the top, the
@@ -105,6 +106,27 @@ Friends keep `--shifts all|none`.
 The build needs a quantities map that lists every input column of the scope. A missing nominal
 column fails at configuration time; a shifted variant is used where the map has it, otherwise the
 input stays nominal under that shift (info log only).
+
+NN fractions (way B, "KIT practice"): `build_fake_factor_friend(..., nn_models=<column prefixes>)`, set by
+`NN_FRACTION_MODELS` of `sm_fake_factors.py` / `sm_fake_factors_w.py` (the prefixes of `sm_nn_classifier.MODELS`;
+empty until the measured payloads are installed, then the friend needs
+`requires: [sm_nn_classifier]` in the KingMaker friend mapping), adds per model p a second fake factor of every leg
+that differs from the inclusive one only in its fractions: those of `fractions_<p><ch>.json.gz` in the payload
+directory (one file per model and channel, `process_fractions` and in tt `process_fractions_subleading`), binned in
+the columns of the NN classifier friend `<p>predicted_class` (one bin per class -1 .. 4, flow error) and
+`<p>predicted_max_value` (flow clamp) in front of the inputs of the inclusive fractions. Class -1 (outside the NN gate)
+holds the node of the inclusive fractions, so there the fake factor of the model is the inclusive one. `ff_payloads.read_nn_legs`
+checks the file against the inclusive fractions of the leg (inputs, the same syst keys and processes, the class
+binning, class -1 equal to the inclusive node, a score binning of numbers in every class) and a missing file fails
+the build. The set of a model has its own parameters, input vectors and producers under the prefix (`<p>ff_qcd_name`,
+`<p>ff_input_fraction`, `FakeFactor_<p>lt`, the file in `<p>ff_fraction_file`; C++ `fakefactors::xyh::FakeFactor`
+with a separate fraction file); each fake-factor shift exists once and sets its syst key in every set, so the NN
+fractions shift with the inclusive ones, and every shift of the NN columns in the quantities map (the kinematic shifts
+of the main n-tuple through the NN friend) also shifts the fake factors of the model. Without prefixes the friend is
+the inclusive one, call for call. Tests: `tests/test_ff_payloads.py`, `tests/test_friend_configs.py`,
+`tests/test_friend_shifts.py` (the production chain main -> FastMTT -> NN classifier -> fake factors) and
+`tests/test_cpp_runtime.py::test_fake_factor_with_the_fractions_of_an_nn_model`, on synthetic NN fractions derived
+from the measured payloads (`tests/fixtures/make_ff_nn_fraction_fixtures.py`).
 
 The NMSSM Run-3 friend reads `payloads/fake_factors/fake-factors-2026-10-25/<era>/` for et, mt and tt in all six eras.
 New analysis-specific payloads go to `payloads/fake_factors/<analysis>/<version>/<era>/`. The SM payloads are

@@ -167,3 +167,59 @@ def test_raw_fake_factor_follows_the_shifts_of_its_inputs(era, tmp_path):
                 for direction in ("Up", "Down")
             } | {"CMS_scale_j_AbsoluteUp", "CMS_scale_j_AbsoluteDown", f"CMS_res_j_eta0to1p93_{era}Up"}
             assert expected <= shifts, (scope, column, sorted(expected - shifts))
+
+
+@pytest.fixture(scope="module")
+def nn_fraction_payload(tmp_path_factory):
+    """The v7c 2018 QCD + ttbar payload with synthetic NN fractions of the models of the production
+    (tests/fixtures/make_ff_nn_fraction_fixtures.py)."""
+    import sys
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    sys.path.insert(0, str(fixtures))
+    try:
+        import make_ff_nn_fraction_fixtures
+    finally:
+        sys.path.remove(str(fixtures))
+    source = Path(sm_fake_factors.__file__).parent / sm_fake_factors.SM_PAYLOAD_DIRS["2018"]
+    prefixes = tuple(model.prefix for model in sm_nn_classifier.MODELS)
+    return make_ff_nn_fraction_fixtures.make(source, tmp_path_factory.mktemp("nn_fractions"), prefixes=prefixes)
+
+
+@pytest.mark.parametrize("scope", TAU_SCOPES)
+def test_nn_fraction_fake_factors_follow_the_nn_classifier(nn_fraction_payload, scope, tmp_path):
+    """The fake factors with the NN fractions (way B) on the chain of the production, 2018 ttbar with all
+    shifts: main n-tuple -> FastMTT -> NN classifier (the models of the production) -> fake factors of
+    sm_fake_factors with NN_FRACTION_MODELS (requires: [sm_nn_classifier]). The fake factors of a model
+    carry the shifts of the inclusive ones and every shift of the class and maximum score of the model
+    (every kinematic shift of the main tree, the electron shifts outside et through the gate); the
+    inclusive ones are those of the friend without models."""
+    era, sample = "2018", "ttbar"
+    prefixes = tuple(model.prefix for model in sm_nn_classifier.MODELS)
+    main = generate_code("sm_config", sample, era=era, scopes=TAU_SCOPES, shifts=("all",))
+    main_map = quantities_map(main.outputs, era, sample, "sm_config", tmp_path / "main.json")
+    fastmtt = generate_friend_code("sm_fastmtt", sample, era, scope, [main_map])
+    fastmtt_map = quantities_map(fastmtt.outputs, era, sample, "sm_fastmtt", tmp_path / "fastmtt.json")
+    nn = generate_friend_code("sm_nn_classifier", sample, era, scope, [main_map, fastmtt_map])
+    nn_map = quantities_map(nn.outputs, era, sample, "sm_nn_classifier", tmp_path / "nn.json")
+    attributes = {"SM_PAYLOAD_DIRS": {era: str(nn_fraction_payload)}}
+    inclusive = generate_friend_code("sm_fake_factors", sample, era, scope, [main_map], attributes=attributes)
+    attributes["NN_FRACTION_MODELS"] = list(prefixes)
+    friend = generate_friend_code("sm_fake_factors", sample, era, scope, [main_map, nn_map], attributes=attributes)
+
+    columns = friend.outputs[scope]
+    assert {column for column in columns if not column.startswith(prefixes)} == inclusive.outputs[scope]
+    kinematic, _ = main_tree_shifts(era, sample, scope)
+    raw, corrected = FF_COLUMNS[scope]
+    expected = shifts_of(raw | corrected, inclusive.outputs[scope])
+    for prefix in prefixes:
+        nn_shifts = set().union(
+            *shifts_of({f"{prefix}predicted_class", f"{prefix}predicted_max_value"}, nn.outputs[scope]).values()
+        )
+        assert nn_shifts == kinematic, (prefix, scope)
+        found = shifts_of({prefix + column for column in raw | corrected}, columns)
+        for column in raw | corrected:
+            assert found[prefix + column] == expected[column] | nn_shifts, (
+                prefix, column, sorted(found[prefix + column] ^ (expected[column] | nn_shifts))[:5],
+            )

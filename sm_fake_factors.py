@@ -32,9 +32,17 @@ PAYLOADS = {
 # Payload directory per era
 SM_PAYLOAD_DIRS = payload_dirs(PAYLOADS)
 AVAILABLE_ERAS = list(SM_PAYLOAD_DIRS)
+# The NN models whose fractions the friend applies next to the inclusive ones (way B, "KIT practice"):
+# the column prefixes of sm_nn_classifier.MODELS. Empty until the measured fractions per NN category and
+# score, fractions_<prefix><ch>.json.gz, are installed into the PAYLOADS directories; with prefixes, the
+# friend also writes <prefix>fake_factor(_raw) (et, mt) and <prefix>fake_factor_{1,2}(_raw) (tt) from the
+# columns of the NN classifier friend (KingMaker friend mapping requires: [sm_nn_classifier]), and a
+# missing model fraction file fails the build.
+NN_FRACTION_MODELS = ()
 
 
 def build_config(era, *args, **kwargs):
     return build_fake_factor_friend(
-        SM_PAYLOAD_DIRS[era], era, *args, processes=PROCESSES, **kwargs
+        SM_PAYLOAD_DIRS[era], era, *args, processes=PROCESSES,
+        nn_models=NN_FRACTION_MODELS, **kwargs
     )

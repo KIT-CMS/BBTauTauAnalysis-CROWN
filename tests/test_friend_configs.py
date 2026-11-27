@@ -42,6 +42,8 @@ from analysis_configurations.bbtautau.producers import fakefactors
 from analysis_configurations.bbtautau.tests.helpers import (
     FakeArgs,
     find_producer,
+    generate_friend_code,
+    generated_calls,
     nn_classifier_maps,
     nn_classifier_payload,
     output_names,
@@ -510,6 +512,194 @@ def test_both_fake_factor_friends_build_in_every_run2_era_and_sample_kind(module
             assert any("Wjets" in name for name in used) == (module is sm_fake_factors_w and scope != "tt")
             built[sample] = (sorted(output_names(config, scope)), sorted(ff_shifts(config, scope)))
         assert built["data"] == built["ttbar"] == built["embedding"], scope
+
+
+# --- fake factors with the fractions of the NN models (way B) --------------------
+
+NN_PREFIXES = tuple(model.prefix for model in sm_nn_classifier.MODELS)
+# a shift of the main n-tuple (pt_2, ... in MAP_FF_2018) that moves the NN columns too, and one
+# that moves only the NN columns (the electron energy scale outside et, through the gate)
+NN_SHIFT = "CMS_scale_t_DeepTau2018v2p5_DM0_pt20to40_genTau_2018Up"
+NN_ONLY_SHIFT = "CMS_scale_e_2018Up"
+FF_MODULES = {"sm_fake_factors": sm_fake_factors, "sm_fake_factors_w": sm_fake_factors_w}
+
+
+@pytest.fixture(scope="module")
+def nn_fraction_payloads(tmp_path_factory):
+    """The v7c 2018 payload of each fake-factor entry point with synthetic NN fractions of the
+    models of sm_nn_classifier (tests/fixtures/make_ff_nn_fraction_fixtures.py)."""
+    import sys
+
+    sys.path.insert(0, str(FIXTURES))
+    try:
+        import make_ff_nn_fraction_fixtures as fixtures
+    finally:
+        sys.path.remove(str(FIXTURES))
+    analysis = Path(sm_fake_factors.__file__).parent
+    return {
+        name: fixtures.make(
+            analysis / module.SM_PAYLOAD_DIRS["2018"], tmp_path_factory.mktemp(name), prefixes=NN_PREFIXES
+        )
+        for name, module in FF_MODULES.items()
+    }
+
+
+def nn_friend_map(directory, prefixes=NN_PREFIXES, shifts=(NN_SHIFT, NN_ONLY_SHIFT)):
+    """The quantities map of the NN classifier friend on the 2018 ttbar n-tuple: the class and the
+    maximum score of every model of ``prefixes``, nominal and under every shift of ``shifts``."""
+    columns = [f"{prefix}{name}" for prefix in prefixes for name in ("predicted_class", "predicted_max_value")]
+    scopes = {scope: {shift: columns for shift in ("", *shifts)} for scope in ("et", "mt", "tt")}
+    quantities_map = {
+        "quantities": {"2018": {"ttbar": scopes}},
+        "metadata": {"era": "2018", "sample_type": "ttbar", "config": "sm_nn_classifier"},
+    }
+    path = Path(directory) / "nn_classifier_quantities_map.json"
+    path.write_text(json.dumps(quantities_map))
+    return str(path)
+
+
+def build_nn_fraction_friend(module, payload, scope, maps, shifts=("all",), prefixes=NN_PREFIXES):
+    logging.disable(logging.CRITICAL)
+    try:
+        with mock.patch.object(module, "NN_FRACTION_MODELS", prefixes), mock.patch.dict(
+            module.SM_PAYLOAD_DIRS, {"2018": str(payload)}
+        ):
+            return module.build_config(
+                "2018", "ttbar", [scope], set(shifts), ALL_SAMPLES, module.AVAILABLE_ERAS, SCOPES, maps,
+            )
+    finally:
+        logging.disable(logging.NOTSET)
+
+
+def test_nn_fraction_models_of_the_entry_points():
+    """Both entry points apply no NN fractions until the measured payloads are installed; then
+    NN_FRACTION_MODELS holds column prefixes of sm_nn_classifier.MODELS, and every payload
+    directory has the NN fraction files of every model and scope."""
+    analysis = Path(sm_fake_factors.__file__).parent
+    for module in FF_MODULES.values():
+        assert isinstance(module.NN_FRACTION_MODELS, tuple)
+        assert set(module.NN_FRACTION_MODELS) <= set(NN_PREFIXES)
+        for directory in module.SM_PAYLOAD_DIRS.values():
+            for prefix in module.NN_FRACTION_MODELS:
+                for scope in ("et", "mt", "tt"):
+                    assert (analysis / directory / f"fractions_{prefix}{scope}.json.gz").is_file()
+
+
+@pytest.mark.parametrize("scope", ["et", "mt", "tt"])
+@pytest.mark.parametrize("name", list(FF_MODULES))
+def test_nn_fraction_friend_outputs_and_parameters(nn_fraction_payloads, name, scope, tmp_path):
+    """Every model adds the fake factors of every leg with its NN fractions under its prefix; the
+    inclusive outputs and parameters stay those of the friend without models. The NN fractions are
+    read from the model's file next to the payload, with the class and the maximum score of the
+    model (the quantities of the NN classifier friend) in front of the inputs of the inclusive
+    fractions; every other parameter is the inclusive one under the prefix."""
+    module, payload = FF_MODULES[name], nn_fraction_payloads[name]
+    maps = [MAP_FF_2018, nn_friend_map(tmp_path)]
+    inclusive = build_nn_fraction_friend(module, payload, scope, [MAP_FF_2018], ("none",), prefixes=())
+    config = build_nn_fraction_friend(module, payload, scope, maps, ("none",))
+    expected = output_names(inclusive, scope)
+    assert expected == ({"fake_factor_raw", "fake_factor"} if scope != "tt" else {
+        "fake_factor_1_raw", "fake_factor_1", "fake_factor_2_raw", "fake_factor_2"
+    })
+    assert output_names(config, scope) == expected | {p + o for p in NN_PREFIXES for o in expected}
+    before = inclusive.config_parameters[scope]["nominal"]
+    nominal = config.config_parameters[scope]["nominal"]
+    assert {key: nominal[key] for key in before} == before
+    added = {key: value for key, value in nominal.items() if key not in before}
+    legs = ["ff_"] if scope != "tt" else ["ff_1_", "ff_2_"]
+    for prefix in NN_PREFIXES:
+        assert added.pop(f"{prefix}ff_fraction_file") == f"{payload}/fractions_{prefix}{scope}.json.gz"
+        for key, value in before.items():
+            if key.startswith("ff_") and key not in ("ff_file", "ff_corr_file"):
+                assert added.pop(prefix + key) == value, (prefix, key)
+        class_column, score_column = f"{prefix}predicted_class", f"{prefix}predicted_max_value"
+        for leg, label in zip(legs, ["lt"] if scope != "tt" else ["leading", "subleading"]):
+            fractions = find_producer(config, scope, f"FakeFactorInput_{prefix}{label}_fractions")
+            inputs = fractions.input[scope]
+            variable = "m_vis" if scope == "tt" else "mt_1"
+            assert [q.name for q in inputs] == [class_column, score_column, variable, "n_jets"]
+            assert inputs[0] is fakefactors.q.classifier_quantity(class_column)
+            assert fractions.output[0].name == f"{prefix}{leg}input_fraction"
+            for kind in ("RawFakeFactor", "FakeFactor"):
+                producer = find_producer(config, scope, f"{kind}_{prefix}{label}")
+                assert f'"{{{prefix}ff_fraction_file}}"' in producer.call
+                assert f'"{{{prefix}{leg}fraction_name}}"' in producer.call
+                assert all(q.name.startswith(prefix) for q in producer.input[scope])
+    assert not added
+
+
+@pytest.mark.parametrize("scope", ["mt", "tt"])
+def test_nn_fraction_shifts_vary_every_set(nn_fraction_payloads, scope, tmp_path):
+    """A fake-factor shift exists once and sets its syst key in the inclusive set and in the set of
+    every model: the NN fractions have the syst keys of the inclusive ones and shift with them."""
+    payload = nn_fraction_payloads["sm_fake_factors"]
+    inclusive = ff_shifts(build_nn_fraction_friend(sm_fake_factors, payload, scope, [MAP_FF_2018], prefixes=()), scope)
+    config = build_nn_fraction_friend(sm_fake_factors, payload, scope, [MAP_FF_2018, nn_friend_map(tmp_path)])
+    shifts = ff_shifts(config, scope)
+    assert len(inclusive) == (68 if scope == "tt" else 34)
+    assert list(shifts) == list(inclusive)
+    for name, mapping in shifts.items():
+        ((parameter, key),) = inclusive[name].items()
+        assert mapping == {parameter: key, **{prefix + parameter: key for prefix in NN_PREFIXES}}, name
+    if scope == "mt":
+        assert shifts["__process_fractionsfrac_QCDUp"] == {
+            f"{prefix}ff_fraction_variation": "process_fractionsfrac_QCD_up" for prefix in ("", *NN_PREFIXES)
+        }
+
+
+def test_nn_fraction_friend_needs_the_nn_classifier_friend(nn_fraction_payloads):
+    """Without the quantities map of the NN classifier friend the NN columns are missing."""
+    with pytest.raises(InvalidInputError, match="predicted_class"):
+        build_nn_fraction_friend(sm_fake_factors, nn_fraction_payloads["sm_fake_factors"], "mt", [MAP_FF_2018])
+
+
+@pytest.mark.parametrize("name", list(FF_MODULES))
+def test_nn_fraction_friend_fails_without_the_model_payload(name, tmp_path):
+    """With models but no NN fraction files in the payload directory the build fails."""
+    module = FF_MODULES[name]
+    payload = Path(module.__file__).parent / module.SM_PAYLOAD_DIRS["2018"]
+    with pytest.raises(FileNotFoundError, match="model 'nn_m3abnv1_' for mt.*fractions_nn_m3abnv1_mt.json.gz"):
+        build_nn_fraction_friend(module, payload, "mt", [MAP_FF_2018, nn_friend_map(tmp_path)])
+
+
+def test_nn_fraction_friend_rejects_a_bad_prefix(nn_fraction_payloads, tmp_path):
+    with pytest.raises(ValueError, match="each must be unique"):
+        build_nn_fraction_friend(
+            sm_fake_factors, nn_fraction_payloads["sm_fake_factors"], "mt",
+            [MAP_FF_2018, nn_friend_map(tmp_path)], prefixes=("nn_m3abnv1_", "nn_m3abnv1_"),
+        )
+
+
+@pytest.mark.parametrize("scope", ["et", "mt", "tt"])
+@pytest.mark.parametrize("name", list(FF_MODULES))
+def test_nn_fraction_friend_generates_with_shifted_nn_columns(nn_fraction_payloads, name, scope, tmp_path):
+    """The C++ code with all shifts (in a subprocess): the inclusive producer calls and output columns
+    are those of the friend without models; every model writes every inclusive column under its
+    prefix (each fake-factor shift varies every set, raw and corrected as the inclusive set) and, as
+    its NN columns are shifted in the map of the NN classifier friend, its fake factors under the
+    shift that moves only them as well; its calls read the NN fraction file of the model."""
+    payload = str(nn_fraction_payloads[name])
+    attributes = {"SM_PAYLOAD_DIRS": {"2018": payload}}
+    inclusive = generate_friend_code(name, "ttbar", "2018", scope, [MAP_FF_2018], attributes=attributes)
+    attributes["NN_FRACTION_MODELS"] = list(NN_PREFIXES)
+    generated = generate_friend_code(
+        name, "ttbar", "2018", scope, [MAP_FF_2018, nn_friend_map(tmp_path)], attributes=attributes
+    )
+    columns = generated.outputs[scope]
+    nn = {column for column in columns if column.startswith(NN_PREFIXES)}
+    assert columns - nn == inclusive.outputs[scope]
+    bases = {column.partition("__")[0] for column in inclusive.outputs[scope]}
+    assert f"fake_factor{'_1' if scope == 'tt' else ''}__{NN_SHIFT}" in inclusive.outputs[scope]
+    assert not any(column.endswith(NN_ONLY_SHIFT) for column in inclusive.outputs[scope])
+    shifted_nn_columns = {f"{base}__{shift}" for base in bases for shift in (NN_SHIFT, NN_ONLY_SHIFT)}
+    expected = inclusive.outputs[scope] | shifted_nn_columns
+    assert nn == {prefix + column for prefix in NN_PREFIXES for column in expected}
+    calls = generated_calls(generated)[scope]
+    assert sorted(c for c in calls if not any(p in c for p in NN_PREFIXES)) == generated_calls(inclusive)[scope]
+    for prefix in NN_PREFIXES:
+        model = [c for c in calls if c.startswith("fakefactors::xyh::FakeFactor(") and f'"{prefix}fake_factor' in c]
+        assert len(model) == len(expected), prefix  # one call per column
+        assert all(f'"{payload}/fractions_{prefix}{scope}.json.gz"' in c for c in model), prefix
 
 
 # --- NN classifier friend (nn spec 3.4, N1, N21, N28) ---------------------------
