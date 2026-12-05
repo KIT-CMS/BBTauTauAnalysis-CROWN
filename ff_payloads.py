@@ -35,12 +35,35 @@ Shift selection: every directional key, except
   (``smooth_function`` in /work/jvoss/FF_Updated/helper/ff_functions.py);
 - the per-variable non-closure keys of the closure stack: only the global
   (coarse) keys are kept.
+
+NN fractions (way B, "KIT practice"): next to the two files, a payload directory
+may hold ``fractions_<p><ch>.json.gz`` per NN model of the classifier friend
+(column prefix ``p``, ``sm_nn_classifier.MODELS``) and channel, with the
+fractions of every leg (``process_fractions{s}``) measured per NN category and
+score. ``read_nn_legs`` reads them as the fractions of a leg that is otherwise
+the inclusive one; a model fraction correction must have
+
+- the inputs ``process, <p>predicted_class, <p>predicted_max_value``, then the
+  inputs of the inclusive fractions of the leg in their order, then ``syst``;
+- a ``category`` on ``syst`` at the top with the keys of the inclusive fractions
+  of the leg and a default, below each a ``category`` on ``process`` with the
+  processes of the leg;
+- below each process a ``binning`` on ``<p>predicted_class`` with one bin per
+  class (``NN_CLASS_EDGES``, flow "error"), whose first bin (class -1, outside
+  the gate of the NN friend) is the node of the inclusive fractions under the
+  same syst key and process, and whose other bins are a ``binning`` on
+  ``<p>predicted_max_value`` (flow "clamp") of fraction numbers.
+
+So outside the gate the fake factor of a model is the inclusive one, and the
+model fractions shift with the inclusive ones under the same shift names.
 """
 from __future__ import annotations
 
+import dataclasses
+import math
 import os
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from .payload_io import get_correction, load_payload
 
@@ -58,6 +81,12 @@ FRACTION_PROCESS_SETS = ({"QCD", "ttbar"}, {"QCD", "Wjets", "ttbar"})
 PROCESS_ORDER = ("QCD", "Wjets", "ttbar")
 DIRECTIONS = ("Up", "Down", "_up", "_down")
 EXCLUDED_BAND_KEYS = ("SystBandHigh", "SystBandLow")
+
+# The NN fraction file of a model (column prefix ``prefix``) and scope, and the
+# edges of its class binning: one bin per class, -1 (outside the gate of the NN
+# classifier friend) to 4.
+NN_FRACTIONS_FILE = "fractions_{prefix}{scope}.json.gz"
+NN_CLASS_EDGES = (-1.5, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5)
 
 
 class _Role(NamedTuple):
@@ -110,6 +139,17 @@ class FakeFactorLeg:
     name: str
     corrections: Tuple[FakeFactorCorrection, ...]  # in ROLES order
     processes: Tuple[str, ...]  # in PROCESS_ORDER
+    # the column prefix of the NN model whose fractions the leg uses, "" for the
+    # inclusive fractions
+    nn_prefix: str = ""
+
+    def with_nn_fractions(self, prefix: str, fractions: FakeFactorCorrection) -> "FakeFactorLeg":
+        """This leg with the fractions ``fractions`` of the NN model with column
+        prefix ``prefix``."""
+        corrections = tuple(
+            fractions if c.role == "fractions" else c for c in self.corrections
+        )
+        return dataclasses.replace(self, corrections=corrections, nn_prefix=prefix)
 
     def correction(self, role: str) -> FakeFactorCorrection:
         """The correction of ``role``; ``KeyError`` if the leg has none."""
@@ -135,8 +175,12 @@ class FakeFactorLeg:
         )
 
 
-def payload_files(payload_dir: str, scope: str) -> Dict[str, str]:
-    """The two payload files of ``scope``, keyed "fake_factors" / "FF_corrections".
+def payload_files(
+    payload_dir: str, scope: str, nn_models: Sequence[str] = ()
+) -> Dict[str, str]:
+    """The payload files of ``scope``, keyed "fake_factors" / "FF_corrections",
+    and the NN fraction file of every model prefix of ``nn_models``, keyed by
+    ``nn_fractions_kind(prefix)``.
 
     The corrections file may carry the name of its TauFakeFactors corrections
     configuration, ``FF_corrections_<ch>_default.json.gz``; a relative
@@ -152,7 +196,38 @@ def payload_files(payload_dir: str, scope: str) -> Dict[str, str]:
         os.path.join(analysis_dir, default)
     ):
         files["FF_corrections"] = default
+    for prefix in nn_models:
+        files[nn_fractions_kind(prefix)] = (
+            f"{payload_dir}/{NN_FRACTIONS_FILE.format(prefix=prefix, scope=scope)}"
+        )
     return files
+
+
+def nn_fractions_kind(prefix: str) -> str:
+    """The key of the NN fraction file of the model with column prefix ``prefix``."""
+    return f"fractions_{prefix}"
+
+
+def nn_columns(prefix: str) -> Tuple[str, str]:
+    """The columns of the NN classifier friend the fractions of the model with
+    column prefix ``prefix`` are binned in: its class and its maximum score."""
+    return f"{prefix}predicted_class", f"{prefix}predicted_max_value"
+
+
+def check_nn_prefixes(prefixes: Sequence[str]) -> None:
+    """Raise unless every prefix is a column prefix of the NN classifier friend:
+    unique, a name ending in '_'."""
+    for prefix in prefixes:
+        if (
+            not isinstance(prefix, str)
+            or not prefix.endswith("_")
+            or not prefix[:-1].isidentifier()
+            or list(prefixes).count(prefix) > 1
+        ):
+            raise ValueError(
+                f"NN fraction model prefixes {list(prefixes)}: each must be unique, "
+                "a name ending in '_' (the column prefix of a model of sm_nn_classifier)"
+            )
 
 
 def shift_name(key: str) -> str:
@@ -177,6 +252,142 @@ def read_legs(payload_dir: str, scope: str) -> Tuple[FakeFactorLeg, ...]:
     legs = tuple(_read_leg(payloads, leg) for leg in SCOPE_LEGS[scope])
     _check_unique_shift_names(legs, scope)
     return legs
+
+
+def read_nn_legs(
+    payload_dir: str, scope: str, prefix: str, legs: Tuple[FakeFactorLeg, ...]
+) -> Tuple[FakeFactorLeg, ...]:
+    """The legs of ``scope`` with the fractions of the NN model with column prefix ``prefix``.
+
+    ``legs`` are the legs of the inclusive payload in ``payload_dir``
+    (``read_legs``); every leg is returned with the fractions of
+    ``fractions_<prefix><ch>.json.gz`` in ``payload_dir`` instead of the
+    inclusive ones, checked against them (see the module docstring).
+    """
+    check_nn_prefixes([prefix])
+    kind = nn_fractions_kind(prefix)
+    path = payload_files(payload_dir, scope, [prefix])[kind]
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f"NN fraction payload of the model '{prefix}' for {scope} not found at "
+            f"'{path}': install the measured "
+            f"{NN_FRACTIONS_FILE.format(prefix=prefix, scope=scope)} next to the "
+            "inclusive payload, or remove the model from the fractions of the friend"
+        )
+    payloads = {kind: (path, load_payload(path))}
+    role = _Role("fractions", kind, "process_fractions{s}", None)
+    return tuple(
+        leg.with_nn_fractions(prefix, _read_nn_fractions(payloads, role, prefix, leg))
+        for leg in legs
+    )
+
+
+def _read_nn_fractions(
+    payloads, role: _Role, prefix: str, leg: FakeFactorLeg
+) -> FakeFactorCorrection:
+    """The NN fractions of ``leg``, checked against its inclusive fractions."""
+    inclusive = leg.fractions
+    path, payload = payloads[role.file]
+    name = role.correction.format(s=LEG_SUFFIXES[leg.name])
+    correction = get_correction(payload, name, path)
+    reference = get_correction(load_payload(inclusive.file), name, inclusive.file)
+
+    def fail(message):
+        raise ValueError(
+            f"NN fractions '{name}' of the model '{prefix}' in '{path}': {message}"
+        )
+
+    class_column, score_column = nn_columns(prefix)
+    signature = [(i["name"], i["type"]) for i in correction["inputs"]]
+    head, tail = reference["inputs"][:1], reference["inputs"][1:]
+    expected = [(i["name"], i["type"]) for i in head]
+    expected += [(class_column, "real"), (score_column, "real")]
+    expected += [(i["name"], i["type"]) for i in tail]
+    if signature != expected:
+        fail(
+            f"inputs {signature}, expected {expected}: process, the class and the maximum "
+            f"score of the model, the inputs of the inclusive fractions in '{inclusive.file}', syst"
+        )
+    fractions = _read_correction(payloads, role, LEG_SUFFIXES[leg.name])
+
+    data, reference_data = correction["data"], reference["data"]
+    keys = sorted(item["key"] for item in data["content"])
+    reference_keys = sorted(item["key"] for item in reference_data["content"])
+    if keys != reference_keys:
+        fail(
+            f"syst keys {keys}, the inclusive fractions of the leg in "
+            f"'{inclusive.file}' have {reference_keys}"
+        )
+    reference_nodes = {item["key"]: item["value"] for item in reference_data["content"]}
+    reference_nodes[None] = reference_data["default"]
+    nodes = [(item["key"], item["value"]) for item in data["content"]]
+    for key, node in [(None, data["default"])] + nodes:
+        where = "the default" if key is None else f"syst key '{key}'"
+        if (
+            not isinstance(node, dict)
+            or node.get("nodetype") != "category"
+            or node.get("input") != "process"
+        ):
+            fail(f"below {where} comes no category on 'process'")
+        processes = sorted(item["key"] for item in node["content"])
+        if processes != sorted(leg.processes):
+            fail(
+                f"processes {processes} below {where}, the {leg.name} leg sums "
+                f"{list(leg.processes)}"
+            )
+        inclusive_nodes = {
+            item["key"]: item["value"] for item in reference_nodes[key]["content"]
+        }
+        for item in node["content"]:
+            _check_nn_classes(
+                item["value"], inclusive_nodes[item["key"]], prefix,
+                f"{where}, process '{item['key']}'", fail,
+            )
+    return fractions
+
+
+def _check_nn_classes(node, inclusive_node, prefix: str, where: str, fail) -> None:
+    """The class binning below a process: class -1 is the inclusive node, every
+    other class a binning on the maximum score."""
+    class_column, score_column = nn_columns(prefix)
+    if (
+        not isinstance(node, dict)
+        or node.get("nodetype") != "binning"
+        or node.get("input") != class_column
+        or node.get("edges") != list(NN_CLASS_EDGES)
+        or node.get("flow") != "error"
+        or len(node.get("content") or []) != len(NN_CLASS_EDGES) - 1
+    ):
+        fail(
+            f"{where}: expected a binning on '{class_column}' with the edges "
+            f"{list(NN_CLASS_EDGES)} (one bin per class) and flow 'error'"
+        )
+    outside, *classes = node["content"]
+    if outside != inclusive_node:
+        fail(
+            f"{where}: class -1 (outside the NN gate) is not the node of the "
+            "inclusive fractions"
+        )
+    for index, scores in enumerate(classes):
+        values = scores.get("content") if isinstance(scores, dict) else None
+        if (
+            not isinstance(scores, dict)
+            or scores.get("nodetype") != "binning"
+            or scores.get("input") != score_column
+            or scores.get("flow") != "clamp"
+            or not isinstance(values, list)
+            or not values
+            or not all(
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                for value in values
+            )
+        ):
+            fail(
+                f"{where}: class {index} is no binning on '{score_column}' with flow "
+                "'clamp' and fraction numbers"
+            )
 
 
 def _read_leg(payloads, leg: str) -> FakeFactorLeg:
